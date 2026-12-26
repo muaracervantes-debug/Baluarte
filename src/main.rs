@@ -6,7 +6,6 @@ const PLAYER_SIZE: f32 = 32.0;
 const PLAYER_HEIGHT: f32 = 18.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
-const CHUNK_RADIUS: i32 = 2;
 const MIN_ZOOM: f32 = 0.1;
 const MAX_ZOOM: f32 = 1.5;
 const ZOOM_SMOOTHING: f32 = 7.0;
@@ -98,12 +97,21 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Vec<Rock> {
     rocks
 }
 
-fn update_loaded_chunks(player: Vec2, chunks: &mut HashMap<(i32, i32), Vec<Rock>>) {
-    let pcx = (player.x / CHUNK_SIZE).floor() as i32;
-    let pcy = (player.y / CHUNK_SIZE).floor() as i32;
-    chunks.retain(|&(x, y), _| (x - pcx).abs() <= CHUNK_RADIUS && (y - pcy).abs() <= CHUNK_RADIUS);
-    for y in (pcy - CHUNK_RADIUS)..=(pcy + CHUNK_RADIUS) {
-        for x in (pcx - CHUNK_RADIUS)..=(pcx + CHUNK_RADIUS) {
+fn update_loaded_chunks(
+    player: Vec2,
+    half_view_width: f32,
+    half_view_height: f32,
+    chunks: &mut HashMap<(i32, i32), Vec<Rock>>,
+) {
+    // Carrega chunks que cobrem toda a área visível, com uma margem de um chunk.
+    let min_x = ((player.x - half_view_width) / CHUNK_SIZE).floor() as i32 - 1;
+    let max_x = ((player.x + half_view_width) / CHUNK_SIZE).floor() as i32 + 1;
+    let min_y = ((player.y - half_view_height) / CHUNK_SIZE).floor() as i32 - 1;
+    let max_y = ((player.y + half_view_height) / CHUNK_SIZE).floor() as i32 + 1;
+
+    chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
             chunks.entry((x, y)).or_insert_with(|| generate_chunk(x, y));
         }
     }
@@ -175,7 +183,10 @@ fn window_conf() -> Conf {
 async fn main() {
     let mut player = Player::new();
     let mut chunks: HashMap<(i32, i32), Vec<Rock>> = HashMap::new();
-    update_loaded_chunks(player.position, &mut chunks);
+    let initial_distance = CAMERA_HEIGHT;
+    let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
+    let initial_half_width = initial_half_height * (screen_width() / screen_height());
+    update_loaded_chunks(player.position, initial_half_width, initial_half_height, &mut chunks);
     let mut zoom = 1.0_f32;
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
@@ -195,17 +206,19 @@ async fn main() {
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
 
-        if !paused { player.update(delta, &chunks); }
-        update_loaded_chunks(player.position, &mut chunks);
-
         let camera_distance = CAMERA_HEIGHT / zoom;
+        let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
+        let half_view_width = half_view_height * (screen_width() / screen_height());
+        update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks);
+        if !paused { player.update(delta, &chunks); }
+
         let camera = Camera3D {
             position: vec3(player.position.x, camera_distance, player.position.y),
             target: vec3(player.position.x, 0.0, player.position.y),
             up: vec3(0.0, 0.0, -1.0),
             fovy: 48.0_f32.to_radians(),
             z_near: 1.0,
-            z_far: 10000.0,
+            z_far: camera_distance + 1000.0,
             ..Default::default()
         };
 
@@ -220,8 +233,6 @@ async fn main() {
         // Culling pelo retângulo visível da câmera, não por distância ao jogador.
         // Como a câmera olha verticalmente para baixo, os limites no chão são
         // derivados do FOV, da altura da câmera e da proporção da janela.
-        let half_view_height = camera_distance * (camera.fovy * 0.5).tan();
-        let half_view_width = half_view_height * (screen_width() / screen_height());
         let view_left = player.position.x - half_view_width;
         let view_right = player.position.x + half_view_width;
         let view_top = player.position.y - half_view_height;
