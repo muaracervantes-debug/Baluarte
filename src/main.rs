@@ -59,7 +59,7 @@ fn load_generation_settings() -> GenerationSettings {
 fn save_generation_settings(settings: &GenerationSettings) -> std::io::Result<()> {
     std::fs::write(
         "generation_settings.cfg",
-        format!("{}\\n{}\\n{}\\n{}\\n",
+        format!("{}\n{}\n{}\n{}\n",
             settings.broad, settings.detail, settings.island_threshold, settings.rock_height),
     )
 }
