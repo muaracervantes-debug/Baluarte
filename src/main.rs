@@ -1,9 +1,11 @@
 use macroquad::prelude::*;
 
 const PLAYER_SPEED: f32 = 220.0;
-const PLAYER_SIZE: f32 = 28.0;
+const PLAYER_SIZE: f32 = 24.0;
 const WORLD_SIZE: f32 = 4000.0;
-const GRID_SIZE: f32 = 64.0;
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 2.5;
+const ZOOM_SMOOTHING: f32 = 8.0;
 
 struct Player {
     position: Vec2,
@@ -19,25 +21,18 @@ impl Player {
     fn update(&mut self, delta: f32) {
         let mut direction = Vec2::ZERO;
 
-        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
-            direction.y -= 1.0;
-        }
-        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
-            direction.y += 1.0;
-        }
-        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
-            direction.x -= 1.0;
-        }
-        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
-            direction.x += 1.0;
-        }
+        if is_key_down(KeyCode::W) { direction.y -= 1.0; }
+        if is_key_down(KeyCode::S) { direction.y += 1.0; }
+        if is_key_down(KeyCode::A) { direction.x -= 1.0; }
+        if is_key_down(KeyCode::D) { direction.x += 1.0; }
 
         if direction.length_squared() > 0.0 {
             self.position += direction.normalize() * PLAYER_SPEED * delta;
         }
 
-        self.position.x = self.position.x.clamp(PLAYER_SIZE, WORLD_SIZE - PLAYER_SIZE);
-        self.position.y = self.position.y.clamp(PLAYER_SIZE, WORLD_SIZE - PLAYER_SIZE);
+        let half_size = PLAYER_SIZE / 2.0;
+        self.position.x = self.position.x.clamp(half_size, WORLD_SIZE - half_size);
+        self.position.y = self.position.y.clamp(half_size, WORLD_SIZE - half_size);
     }
 
     fn draw(&self) {
@@ -46,72 +41,13 @@ impl Player {
             self.position.y - PLAYER_SIZE / 2.0,
             PLAYER_SIZE,
             PLAYER_SIZE,
-            Color::from_rgba(235, 190, 80, 255),
-        );
-        draw_circle(
-            self.position.x,
-            self.position.y,
-            4.0,
-            Color::from_rgba(35, 30, 25, 255),
+            WHITE,
         );
     }
 }
 
-fn draw_world() {
-    clear_background(Color::from_rgba(28, 38, 34, 255));
-
-    let camera = camera_world_bounds();
-    let start_x = (camera.x / GRID_SIZE).floor() as i32;
-    let end_x = ((camera.x + camera.w) / GRID_SIZE).ceil() as i32;
-    let start_y = (camera.y / GRID_SIZE).floor() as i32;
-    let end_y = ((camera.y + camera.h) / GRID_SIZE).ceil() as i32;
-
-    for x in start_x..=end_x {
-        let world_x = x as f32 * GRID_SIZE;
-        draw_line(
-            world_x,
-            0.0,
-            world_x,
-            WORLD_SIZE,
-            1.0,
-            Color::from_rgba(48, 61, 53, 255),
-        );
-    }
-
-    for y in start_y..=end_y {
-        let world_y = y as f32 * GRID_SIZE;
-        draw_line(
-            0.0,
-            world_y,
-            WORLD_SIZE,
-            world_y,
-            1.0,
-            Color::from_rgba(48, 61, 53, 255),
-        );
-    }
-
-    draw_rectangle_lines(
-        0.0,
-        0.0,
-        WORLD_SIZE,
-        WORLD_SIZE,
-        5.0,
-        Color::from_rgba(115, 130, 105, 255),
-    );
-}
-
-fn camera_world_bounds() -> Rect {
-    let camera = get_camera_matrix();
-    let inverse = camera.inverse();
-    let top_left = inverse.transform_point2(Vec2::ZERO);
-    let bottom_right = inverse.transform_point2(vec2(screen_width(), screen_height()));
-
-    Rect::new(
-        top_left.x.min(bottom_right.x),
-        top_left.y.min(bottom_right.y),
-        (bottom_right.x - top_left.x).abs(),
-        (bottom_right.y - top_left.y).abs(),
-    )
+fn draw_ground() {
+    draw_rectangle(0.0, 0.0, WORLD_SIZE, WORLD_SIZE, Color::from_rgba(65, 125, 65, 255));
 }
 
 fn window_conf() -> Conf {
@@ -129,54 +65,54 @@ fn window_conf() -> Conf {
 async fn main() {
     let mut player = Player::new();
     let mut zoom = 1.0_f32;
+    let mut target_zoom = 1.0_f32;
+    let mut paused = false;
 
     loop {
         let delta = get_frame_time().min(0.05);
 
-        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
-            zoom = (zoom * 1.1).min(2.5);
-        }
-        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
-            zoom = (zoom / 1.1).max(0.5);
-        }
-        if is_key_pressed(KeyCode::R) {
-            zoom = 1.0;
-            player.position = vec2(WORLD_SIZE / 2.0, WORLD_SIZE / 2.0);
+        if is_key_pressed(KeyCode::Escape) {
+            paused = !paused;
         }
 
-        player.update(delta);
+        // A roda ajusta o destino; a câmera aproxima/afasta gradualmente.
+        let (_, wheel_y) = mouse_wheel();
+        if wheel_y != 0.0 {
+            target_zoom = (target_zoom * 1.12_f32.powf(wheel_y))
+                .clamp(MIN_ZOOM, MAX_ZOOM);
+        }
 
-        let aspect = screen_width() / screen_height();
+        let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
+        zoom += (target_zoom - zoom) * zoom_blend;
+
+        if !paused {
+            player.update(delta);
+        }
+
         let camera = Camera2D {
             target: player.position,
             zoom: vec2(2.0 * zoom / screen_width(), -2.0 * zoom / screen_height()),
             offset: vec2(0.0, 0.0),
             ..Default::default()
         };
-        let _ = aspect;
         set_camera(&camera);
 
-        draw_world();
+        clear_background(Color::from_rgba(65, 125, 65, 255));
+        draw_ground();
         player.draw();
 
-        set_default_camera();
-        draw_text("BALUARTE  |  PROTOTIPO", 20.0, 30.0, 24.0, WHITE);
-        draw_text("WASD / SETAS: mover   +/-: zoom   R: reiniciar", 20.0, 56.0, 18.0, LIGHTGRAY);
-        draw_text(
-            &format!("POS: {:.0}, {:.0}", player.position.x, player.position.y),
-            20.0,
-            82.0,
-            16.0,
-            LIGHTGRAY,
-        );
-        draw_text(
-            &format!("FPS: {}", get_fps()),
-            screen_width() - 100.0,
-            30.0,
-            18.0,
-            LIGHTGRAY,
-        );
+        // A pausa mantém a cena escurecida, sem textos ou HUD.
+        if paused {
+            draw_rectangle(
+                player.position.x - screen_width() / (2.0 * zoom),
+                player.position.y - screen_height() / (2.0 * zoom),
+                screen_width() / zoom,
+                screen_height() / zoom,
+                Color::from_rgba(0, 0, 0, 110),
+            );
+        }
 
+        set_default_camera();
         next_frame().await;
     }
 }
