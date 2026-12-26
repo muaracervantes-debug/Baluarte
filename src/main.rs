@@ -445,8 +445,13 @@ async fn main() {
         settings.detail.to_string(),
         settings.island_threshold.to_string(),
         settings.rock_height.to_string(),
+        camera_settings.move_speed.to_string(),
+        camera_settings.min_zoom.to_string(),
+        camera_settings.max_zoom.to_string(),
+        camera_settings.zoom_step.to_string(),
     ];
     let mut focused_field = 0usize;
+    let mut selected_page = 0usize;
     let mut menu_status = String::new();
 
     loop {
