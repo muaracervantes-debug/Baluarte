@@ -31,7 +31,7 @@ struct Chunk {
 fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
     let base = mesh.vertices.len() as u16;
     for position in corners {
-        mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color });
+        mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color: color.into(), normal: vec4(0.0, 1.0, 0.0, 0.0) });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
