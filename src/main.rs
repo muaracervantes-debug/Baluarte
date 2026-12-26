@@ -11,7 +11,7 @@ const MAX_ZOOM: f32 = 1.5;
 const ZOOM_SMOOTHING: f32 = 7.0;
 const ZOOM_STEP: f32 = 0.10;
 const ROCK_GRID: f32 = 128.0;
-const ROCK_HEIGHT: f32 = 100.0;
+const ROCK_HEIGHT: f32 = 64.0;
 const CAMERA_HEIGHT: f32 = 2048.0;
 
 struct Player { position: Vec2 }
@@ -30,8 +30,11 @@ struct Chunk {
 
 fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
     let base = mesh.vertices.len() as u16;
+    let edge_a = corners[1] - corners[0];
+    let edge_b = corners[2] - corners[0];
+    let face_normal = edge_a.cross(edge_b).normalize_or_zero();
     for position in corners {
-        mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color: color.into(), normal: vec4(0.0, 1.0, 0.0, 0.0) });
+        mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color: color.into(), normal: face_normal.extend(0.0) });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -108,6 +111,34 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
         }
     }
 
+    // Fecha os volumes com faces laterais somente onde não há outra pedra.
+    // A consulta inclui células vizinhas fora do chunk para evitar paredes internas
+    // artificiais nas fronteiras entre chunks.
+    for rock in rocks {
+        let gx = (rock.position.x / ROCK_GRID).floor() as i32;
+        let gy = (rock.position.y / ROCK_GRID).floor() as i32;
+        let x0 = gx as f32 * ROCK_GRID;
+        let x1 = x0 + ROCK_GRID;
+        let z0 = gy as f32 * ROCK_GRID;
+        let z1 = z0 + ROCK_GRID;
+        let bottom = 0.0;
+        let top = ROCK_HEIGHT;
+        let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
+
+        if !is_rock_cell(gx - 1, gy) {
+            add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
+        }
+        if !is_rock_cell(gx + 1, gy) {
+            add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
+        }
+        if !is_rock_cell(gx, gy - 1) {
+            add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
+        }
+        if !is_rock_cell(gx, gy + 1) {
+            add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
+        }
+    }
+
     // Mantém os contornos pretos de cada pedra, sem alterar a aparência.
     for rock in rocks {
         let x0 = rock.position.x - rock.width * 0.5;
@@ -171,6 +202,15 @@ fn island_noise(gx: i32, gy: i32) -> f32 {
     let broad = value_noise(x * 0.075, y * 0.075);
     let detail = value_noise(x * 0.19 + 37.0, y * 0.19 + 19.0);
     broad * 0.76 + detail * 0.24
+}
+
+fn is_rock_cell(gx: i32, gy: i32) -> bool {
+    const SPAWN_CLEAR_RADIUS: f32 = 8.0;
+    const ISLAND_THRESHOLD: f32 = 0.52;
+    let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
+    let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
+    nx * nx + ny * ny >= SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS
+        && island_noise(gx, gy) >= ISLAND_THRESHOLD
 }
 
 fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
