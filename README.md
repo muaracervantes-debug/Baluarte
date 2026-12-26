@@ -1,39 +1,55 @@
 # Baluarte
 
-Protótipo de um jogo top-down desenvolvido em Rust com Macroquad. A direção visual combina chão, personagens e inimigos 2D com elementos 3D no cenário.
+Protótipo de jogo top-down desenvolvido em Rust com Macroquad. O projeto combina terreno e personagens 2D com elementos 3D decorativos planejados.
 
-## Requisitos
+## Baixar e preparar no Windows
 
-- Rust (stable)
-- Cargo
+1. Instale o **Git**: https://git-scm.com/download/win
+2. Instale o **Rust** (inclui o Cargo): https://rustup.rs/
+3. Abra o Prompt de Comando ou PowerShell na pasta onde deseja guardar o projeto e execute:
 
-## Executar
+   ```bash
+   git clone --branch feature/ground-terrain --single-branch https://github.com/muaracervantes-debug/Baluarte.git
+   ```
+
+4. Entre na pasta `Baluarte`.
+
+Na primeira execução, o Cargo baixa e compila as dependências automaticamente. É necessária conexão com a internet.
+
+## Abrir o jogo
+
+Dê dois cliques em **`run_game.bat`**. O script compila a versão otimizada e inicia o jogo. A primeira compilação pode demorar alguns minutos.
+
+Alternativamente, no terminal:
 
 ```bash
-cargo run
+cargo run --release
 ```
+
+## Atualizar o projeto
+
+Dê dois cliques em **`update_game.bat`**. O script baixa os commits mais recentes da branch `feature/ground-terrain`.
+
+O atualizador exige que a cópia esteja nessa branch e interrompe a operação se detectar alterações locais não commitadas, para evitar sobrescrever seu trabalho. Faça backup ou commit das suas alterações antes de atualizar.
+
+Depois, abra novamente `run_game.bat`.
 
 ## Controles
 
-- **WASD** ou **setas**: movimentar o personagem
-- **+ / -**: aumentar ou diminuir o zoom
-- **R**: reiniciar a posição e o zoom
+- **W, A, S, D**: movimentar o personagem
+- **ESC**: pausar ou continuar
+- **Roda do mouse**: aproximar ou afastar a câmera
 
 ## Estado atual
 
 - Janela redimensionável
 - Mundo 2D com limites
-- Terreno de grama gerado proceduralmente por tiles, com variações de cor e detalhes decorativos
-- Personagem provisório com movimentação normalizada
+- Terreno de grama procedural em tiles, com variações de cor e detalhes
+- Personagem provisório desenhado com formas
 - Câmera que acompanha o personagem
-- Zoom ajustável
-- HUD com posição e FPS
+- Zoom pela roda do mouse
+- Overlay de pausa
 
-## Próximos passos
+## Desenvolvimento
 
-1. Refinar o terreno com diferentes tipos de solo e transições.
-2. Separar os sistemas em módulos.
-3. Adicionar sprites e animações.
-4. Implementar colisões e obstáculos.
-5. Criar o sistema de mapa e chunks.
-6. Adicionar elementos 3D ao cenário e mecânicas de jogo.
+O trabalho atual está na branch `feature/ground-terrain`. As novas funcionalidades são desenvolvidas em branches próprias e validadas pelo GitHub Actions antes de serem integradas à `main`.
