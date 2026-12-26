@@ -7,7 +7,6 @@ const PLAYER_HEIGHT: f32 = 18.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
 const CHUNK_RADIUS: i32 = 2;
-const ROCK_RENDER_DISTANCE: f32 = 3200.0;
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 2.2;
 const ZOOM_SMOOTHING: f32 = 7.0;
@@ -218,10 +217,26 @@ async fn main() {
             None,
             Color::from_rgba(65, 125, 65, 255),
         );
-        let render_distance_squared = ROCK_RENDER_DISTANCE * ROCK_RENDER_DISTANCE;
+        // Culling pelo retângulo visível da câmera, não por distância ao jogador.
+        // Como a câmera olha verticalmente para baixo, os limites no chão são
+        // derivados do FOV, da altura da câmera e da proporção da janela.
+        let half_view_height = camera_distance * (camera.fovy.to_radians() * 0.5).tan();
+        let half_view_width = half_view_height * (screen_width() / screen_height());
+        let view_left = player.position.x - half_view_width;
+        let view_right = player.position.x + half_view_width;
+        let view_top = player.position.y - half_view_height;
+        let view_bottom = player.position.y + half_view_height;
+
         for rs in chunks.values() {
             for rock in rs {
-                if rock.position.distance_squared(player.position) <= render_distance_squared {
+                let half_width = rock.width * 0.5;
+                let half_depth = rock.depth * 0.5;
+                let intersects_view =
+                    rock.position.x + half_width >= view_left
+                    && rock.position.x - half_width <= view_right
+                    && rock.position.y + half_depth >= view_top
+                    && rock.position.y - half_depth <= view_bottom;
+                if intersects_view {
                     rock.draw();
                 }
             }
