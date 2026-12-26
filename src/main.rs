@@ -258,33 +258,102 @@ fn value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * ty
 }
 
-fn island_noise(gx: i32, gy: i32, settings: &GenerationSettings) -> f32 {
-    let x = gx as f32;
-    let y = gy as f32;
-    let broad = value_noise(x * settings.broad, y * settings.broad);
-    let detail = value_noise(x * settings.detail + 37.0, y * settings.detail + 19.0);
-    broad * 0.76 + detail * 0.24
+// Cada macrocelula recebe uma formação determinística. A distribuição usa
+// tamanhos ponderados: muitas pequenas, menos médias e poucas grandes.
+fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2, f32, f32, f32, u32) {
+    let seed = (tx as u32).wrapping_mul(0x9E3779B9)
+        ^ (ty as u32).wrapping_mul(0x85EBCA6B) ^ 0xBADA551;
+    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
+    let jitter_x = (random01(seed.wrapping_add(11)) - 0.5) * spacing * 0.62;
+    let jitter_y = (random01(seed.wrapping_add(23)) - 0.5) * spacing * 0.62;
+    let center = vec2((tx as f32 + 0.5) * spacing + jitter_x,
+                      (ty as f32 + 0.5) * spacing + jitter_y);
+
+    let roll = random01(seed.wrapping_add(37));
+    let size = if roll < 0.64 {
+        2.2 + random01(seed.wrapping_add(41)) * 2.0
+    } else if roll < 0.91 {
+        4.0 + random01(seed.wrapping_add(43)) * 2.8
+    } else {
+        6.8 + random01(seed.wrapping_add(47)) * 4.0
+    };
+    let angle = random01(seed.wrapping_add(53)) * std::f32::consts::TAU;
+    let aspect = 0.72 + random01(seed.wrapping_add(59)) * 0.56;
+    (center, size, angle, aspect, seed)
+}
+
+// Impede que formações grandes se encostem. A prioridade baseada no hash
+// torna o resultado estável independentemente da ordem de geração dos chunks.
+fn formation_is_kept(tx: i32, ty: i32, radius: f32, seed: u32, settings: &GenerationSettings) -> bool {
+    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            if ox == 0 && oy == 0 { continue; }
+            let nx = tx + ox;
+            let ny = ty + oy;
+            let (_, other_radius, _, _, other_seed) = formation_candidate(nx, ny, settings);
+            let dx = ox as f32 * spacing;
+            let dy = oy as f32 * spacing;
+            let min_distance = radius + other_radius + 1.5;
+            if dx * dx + dy * dy < min_distance * min_distance && other_seed < seed {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
     let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
     let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-    nx * nx + ny * ny >= SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS
-        && island_noise(gx, gy, settings) >= settings.island_threshold
+    if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { return false; }
+
+    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
+    let px = gx as f32 + 0.5;
+    let py = gy as f32 + 0.5;
+    let tx = (px / spacing).floor() as i32;
+    let ty = (py / spacing).floor() as i32;
+
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            let cx = tx + ox;
+            let cy = ty + oy;
+            let (center, radius, angle, aspect, seed) = formation_candidate(cx, cy, settings);
+            if !formation_is_kept(cx, cy, radius, seed, settings) { continue; }
+
+            let dx = px - center.x;
+            let dy = py - center.y;
+            let cosine = angle.cos();
+            let sine = angle.sin();
+            let rx = (dx * cosine + dy * sine) / aspect;
+            let ry = -dx * sine + dy * cosine;
+            let theta = ry.atan2(rx);
+            let edge_noise = value_noise(
+                gx as f32 * settings.detail.max(0.01) + seed as f32 * 0.000013,
+                gy as f32 * settings.detail.max(0.01) - seed as f32 * 0.000017,
+            );
+            let lobes = 0.88 + 0.12 * value_noise(
+                theta * 1.7 + seed as f32 * 0.0001,
+                theta * 0.9 - seed as f32 * 0.00007,
+            );
+            let boundary = radius * (lobes + (edge_noise - 0.5) * 0.22);
+            let normalized = (rx * rx + ry * ry).sqrt();
+            if normalized <= boundary && edge_noise >= (1.0 - settings.island_threshold).clamp(0.0, 0.95) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
     let mut rocks = Vec::new();
-    const SPAWN_CLEAR_RADIUS: f32 = 8.0;
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
-            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
-            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-            if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { continue; }
-            if island_noise(gx, gy, settings) < settings.island_threshold { continue; }
+            if !is_rock_cell(gx, gy, settings) { continue; }
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
