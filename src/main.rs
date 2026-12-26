@@ -34,6 +34,35 @@ impl Default for GenerationSettings {
         }
     }
 }
+
+fn load_generation_settings() -> GenerationSettings {
+    let Ok(contents) = std::fs::read_to_string("generation_settings.cfg") else {
+        return GenerationSettings::default();
+    };
+    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    if values.len() == 4 && values.iter().all(|v| v.is_finite())
+        && values[0] > 0.0 && values[1] > 0.0
+        && (0.0..=1.0).contains(&values[2])
+        && values[3] > 0.0 && values[3] <= 10000.0
+    {
+        GenerationSettings {
+            broad: values[0],
+            detail: values[1],
+            island_threshold: values[2],
+            rock_height: values[3],
+        }
+    } else {
+        GenerationSettings::default()
+    }
+}
+
+fn save_generation_settings(settings: &GenerationSettings) -> std::io::Result<()> {
+    std::fs::write(
+        "generation_settings.cfg",
+        format!("{}\\n{}\\n{}\\n{}\\n",
+            settings.broad, settings.detail, settings.island_threshold, settings.rock_height),
+    )
+}
 const CAMERA_HEIGHT: f32 = 2048.0;
 
 struct Player { position: Vec2 }
@@ -421,7 +450,7 @@ async fn main() {
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
     let mut show_grid = false;
-    let mut settings = GenerationSettings::default();
+    let mut settings = load_generation_settings();
     let mut draft_fields = [
         settings.broad.to_string(),
         settings.detail.to_string(),
@@ -528,15 +557,23 @@ async fn main() {
                             && (0.0..=1.0).contains(&values[2])
                             && values[3] > 0.0 && values[3] <= 10000.0
                         {
-                            settings = GenerationSettings {
+                            let new_settings = GenerationSettings {
                                 broad: values[0],
                                 detail: values[1],
                                 island_threshold: values[2],
                                 rock_height: values[3],
                             };
-                            chunks.clear();
-                            update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
-                            menu_status = "Alteracoes salvas e mundo regenerado.".to_owned();
+                            match save_generation_settings(&new_settings) {
+                                Ok(()) => {
+                                    settings = new_settings;
+                                    chunks.clear();
+                                    update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                                    menu_status = "Alteracoes salvas em generation_settings.cfg e mundo regenerado.".to_owned();
+                                }
+                                Err(error) => {
+                                    menu_status = format!("Nao foi possivel salvar: {}", error);
+                                }
+                            }
                         } else {
                             menu_status = "Valores invalidos: frequencias > 0, threshold entre 0 e 1 e altura entre 0 e 10000.".to_owned();
                         }
@@ -545,16 +582,24 @@ async fn main() {
                     }
                 }
                 MenuAction::Reset => {
-                    settings = GenerationSettings::default();
-                    draft_fields = [
-                        settings.broad.to_string(),
-                        settings.detail.to_string(),
-                        settings.island_threshold.to_string(),
-                        settings.rock_height.to_string(),
-                    ];
-                    chunks.clear();
-                    update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
-                    menu_status = "Valores padrao restaurados e mundo regenerado.".to_owned();
+                    let defaults = GenerationSettings::default();
+                    match save_generation_settings(&defaults) {
+                        Ok(()) => {
+                            settings = defaults;
+                            draft_fields = [
+                                settings.broad.to_string(),
+                                settings.detail.to_string(),
+                                settings.island_threshold.to_string(),
+                                settings.rock_height.to_string(),
+                            ];
+                            chunks.clear();
+                            update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                            menu_status = "Valores padrao restaurados e mundo regenerado.".to_owned();
+                        }
+                        Err(error) => {
+                            menu_status = format!("Nao foi possivel restaurar os padroes: {}", error);
+                        }
+                    }
                 }
                 MenuAction::None => {}
             }
