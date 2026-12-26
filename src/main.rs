@@ -1,9 +1,9 @@
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
-const DEFAULT_CAMERA_MOVE_SPEED: f32 = 700.0;
-const DEFAULT_MIN_ZOOM: f32 = 0.1;
-const DEFAULT_MAX_ZOOM: f32 = 1.5;
+const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
+const DEFAULT_MIN_ZOOM: f32 = 0.05;
+const DEFAULT_MAX_ZOOM: f32 = 1.0;
 const DEFAULT_ZOOM_STEP: f32 = 0.10;
 const ZOOM_SMOOTHING: f32 = 7.0;
 const CHUNK_CELLS: i32 = 16;
