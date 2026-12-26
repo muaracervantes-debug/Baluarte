@@ -1,46 +1,68 @@
 use macroquad::prelude::*;
 
 const PLAYER_SPEED: f32 = 220.0;
-const PLAYER_SIZE: f32 = 28.0;
+const PLAYER_RADIUS: f32 = 16.0;
 const WORLD_SIZE: f32 = 4000.0;
 const TILE_SIZE: f32 = 64.0;
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 2.5;
 
 struct Player {
     position: Vec2,
+    facing: Vec2,
 }
 
 impl Player {
     fn new() -> Self {
         Self {
             position: vec2(WORLD_SIZE / 2.0, WORLD_SIZE / 2.0),
+            facing: vec2(0.0, 1.0),
         }
     }
 
     fn update(&mut self, delta: f32) {
         let mut direction = Vec2::ZERO;
 
-        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) { direction.y -= 1.0; }
-        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) { direction.y += 1.0; }
-        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { direction.x -= 1.0; }
-        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) { direction.x += 1.0; }
+        if is_key_down(KeyCode::W) { direction.y -= 1.0; }
+        if is_key_down(KeyCode::S) { direction.y += 1.0; }
+        if is_key_down(KeyCode::A) { direction.x -= 1.0; }
+        if is_key_down(KeyCode::D) { direction.x += 1.0; }
 
         if direction.length_squared() > 0.0 {
-            self.position += direction.normalize() * PLAYER_SPEED * delta;
+            direction = direction.normalize();
+            self.facing = direction;
+            self.position += direction * PLAYER_SPEED * delta;
         }
 
-        self.position.x = self.position.x.clamp(PLAYER_SIZE, WORLD_SIZE - PLAYER_SIZE);
-        self.position.y = self.position.y.clamp(PLAYER_SIZE, WORLD_SIZE - PLAYER_SIZE);
+        self.position.x = self.position.x.clamp(PLAYER_RADIUS, WORLD_SIZE - PLAYER_RADIUS);
+        self.position.y = self.position.y.clamp(PLAYER_RADIUS, WORLD_SIZE - PLAYER_RADIUS);
     }
 
+    // A small top-down adventurer assembled from shapes; no external assets required.
     fn draw(&self) {
-        draw_rectangle(
-            self.position.x - PLAYER_SIZE / 2.0,
-            self.position.y - PLAYER_SIZE / 2.0,
-            PLAYER_SIZE,
-            PLAYER_SIZE,
-            Color::from_rgba(235, 190, 80, 255),
-        );
-        draw_circle(self.position.x, self.position.y, 4.0, Color::from_rgba(35, 30, 25, 255));
+        let p = self.position;
+        let side = vec2(-self.facing.y, self.facing.x);
+        let back = -self.facing;
+
+        draw_ellipse(p.x, p.y + 8.0, 15.0, 8.0, 0.0, Color::from_rgba(20, 28, 19, 95));
+
+        let left_boot = p + side * 6.0 + back * 5.0;
+        let right_boot = p - side * 6.0 + back * 5.0;
+        draw_ellipse(left_boot.x, left_boot.y, 5.0, 8.0, 0.0, Color::from_rgba(55, 38, 27, 255));
+        draw_ellipse(right_boot.x, right_boot.y, 5.0, 8.0, 0.0, Color::from_rgba(55, 38, 27, 255));
+
+        let torso = p + back * 1.0;
+        draw_ellipse(torso.x, torso.y, 12.0, 14.0, 0.0, Color::from_rgba(63, 91, 116, 255));
+        draw_ellipse(torso.x, torso.y - 1.0, 8.0, 10.0, 0.0, Color::from_rgba(91, 125, 145, 255));
+
+        let head = p + self.facing * 9.0;
+        draw_circle(head.x, head.y, 6.5, Color::from_rgba(205, 158, 112, 255));
+        draw_circle(head.x, head.y, 6.5, Color::from_rgba(225, 184, 132, 255));
+        let hood = head + back * 2.0;
+        draw_arc(hood.x, hood.y, 7.0, 0.0, 180.0, 12, 3.0, Color::from_rgba(112, 76, 48, 255));
+
+        let eye = head + self.facing * 4.0;
+        draw_circle(eye.x, eye.y, 1.2, Color::from_rgba(35, 30, 25, 255));
     }
 }
 
@@ -103,7 +125,6 @@ fn draw_ground(camera_target: Vec2, zoom: f32) {
 }
 
 fn camera_world_bounds(target: Vec2, zoom: f32) -> Rect {
-    // Camera2D is centered on the player; its visible world size is screen / (2 * zoom).
     let half_width = screen_width() / (2.0 * zoom);
     let half_height = screen_height() / (2.0 * zoom);
     Rect::new(
@@ -129,21 +150,28 @@ fn window_conf() -> Conf {
 async fn main() {
     let mut player = Player::new();
     let mut zoom = 1.0_f32;
+    let mut paused = false;
 
     loop {
         let delta = get_frame_time().min(0.05);
-        if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
-            zoom = (zoom * 1.1).min(2.5);
-        }
-        if is_key_pressed(KeyCode::Minus) || is_key_pressed(KeyCode::KpSubtract) {
-            zoom = (zoom / 1.1).max(0.5);
-        }
-        if is_key_pressed(KeyCode::R) {
-            zoom = 1.0;
-            player.position = vec2(WORLD_SIZE / 2.0, WORLD_SIZE / 2.0);
+
+        if is_key_pressed(KeyCode::Escape) {
+            paused = !paused;
         }
 
-        player.update(delta);
+        // Mouse wheel up zooms in; down zooms out.
+        let (_, wheel_y) = mouse_wheel();
+        if wheel_y > 0.0 {
+            zoom = (zoom * 1.12_f32.powf(wheel_y)).min(MAX_ZOOM);
+        } else if wheel_y < 0.0 {
+            zoom = (zoom * 1.12_f32.powf(wheel_y)).max(MIN_ZOOM);
+        }
+
+        if !paused {
+            player.update(delta);
+        }
+
+        // Camera is locked to the player, keeping them centered on screen.
         let camera = Camera2D {
             target: player.position,
             zoom: vec2(2.0 * zoom / screen_width(), -2.0 * zoom / screen_height()),
@@ -157,11 +185,25 @@ async fn main() {
         player.draw();
 
         set_default_camera();
-        draw_text("BALUARTE  |  PROTOTIPO", 20.0, 30.0, 24.0, WHITE);
-        draw_text("WASD / SETAS: mover   +/-: zoom   R: reiniciar", 20.0, 56.0, 18.0, LIGHTGRAY);
-        draw_text(&format!("POS: {:.0}, {:.0}", player.position.x, player.position.y),
-            20.0, 82.0, 16.0, LIGHTGRAY);
-        draw_text(&format!("FPS: {}", get_fps()), screen_width() - 100.0, 30.0, 18.0, LIGHTGRAY);
+        draw_text("BALUARTE", 20.0, 30.0, 24.0, WHITE);
+        draw_text("WASD: mover   ESC: pausar/continuar   Roda do mouse: zoom",
+            20.0, 56.0, 18.0, LIGHTGRAY);
+        draw_text(&format!("ZOOM: {:.1}x", zoom), 20.0, 82.0, 16.0, LIGHTGRAY);
+
+        if paused {
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(),
+                Color::from_rgba(0, 0, 0, 150));
+            let title = "PAUSADO";
+            let title_size = 42.0;
+            let title_width = measure_text(title, None, title_size as u16, 1.0).width;
+            draw_text(title, (screen_width() - title_width) / 2.0,
+                screen_height() / 2.0, title_size, WHITE);
+            let hint = "Pressione ESC para continuar";
+            let hint_width = measure_text(hint, None, 20, 1.0).width;
+            draw_text(hint, (screen_width() - hint_width) / 2.0,
+                screen_height() / 2.0 + 34.0, 20.0, LIGHTGRAY);
+        }
+
         next_frame().await;
     }
 }
