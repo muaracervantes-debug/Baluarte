@@ -129,12 +129,10 @@ async fn main() {
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
     let mut show_grid = false;
-    let mut show_grid = false;
 
     loop {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) { paused = !paused; }
-        if is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
         if is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
 
         let (_, wheel_y) = mouse_wheel();
@@ -166,27 +164,6 @@ async fn main() {
             Color::from_rgba(65, 125, 65, 255),
         );
 
-        // Grade de depuracao: linhas discretas desenhadas apenas quando Tab esta ativo.
-        if show_grid {
-            let cells = (WORLD_SIZE / ROCK_GRID) as u32;
-            let grid_color = Color::from_rgba(205, 220, 205, 105);
-            for index in 0..=cells {
-                let coordinate = index as f32 * ROCK_GRID;
-                draw_line_3d(
-                    vec3(coordinate, 0.0, 0.0),
-                    vec3(coordinate, 0.0, WORLD_SIZE),
-                    1.2,
-                    grid_color,
-                );
-                draw_line_3d(
-                    vec3(0.0, 0.0, coordinate),
-                    vec3(WORLD_SIZE, 0.0, coordinate),
-                    1.2,
-                    grid_color,
-                );
-            }
-        }
-
         for rock in &rocks { rock.draw(); }
 
         // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
@@ -194,12 +171,12 @@ async fn main() {
             let line_color = Color::from_rgba(0, 0, 0, 190);
             let mut x = 0.0;
             while x <= WORLD_SIZE {
-                draw_line_3d(vec3(x, 0.5, 0.0), vec3(x, 0.5, WORLD_SIZE), line_color);
+                draw_line_3d(vec3(x, 0.5, 0.0), vec3(x, 0.5, WORLD_SIZE), 1.0, line_color);
                 x += ROCK_GRID;
             }
             let mut z = 0.0;
             while z <= WORLD_SIZE {
-                draw_line_3d(vec3(0.0, 0.5, z), vec3(WORLD_SIZE, 0.5, z), line_color);
+                draw_line_3d(vec3(0.0, 0.5, z), vec3(WORLD_SIZE, 0.5, z), 1.0, line_color);
                 z += ROCK_GRID;
             }
         }
