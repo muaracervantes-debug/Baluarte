@@ -23,6 +23,42 @@ struct Rock {
     color: Color,
 }
 
+struct Chunk {
+    rocks: Vec<Rock>,
+    mesh: Mesh,
+}
+
+fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
+    let base = mesh.vertices.len() as u16;
+    for position in corners {
+        mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color });
+    }
+    mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+fn build_chunk_mesh(rocks: &[Rock]) -> Mesh {
+    let mut mesh = Mesh {
+        vertices: Vec::with_capacity(rocks.len() * 20),
+        indices: Vec::with_capacity(rocks.len() * 30),
+        texture: None,
+    };
+    for rock in rocks {
+        let x0 = rock.position.x - rock.width * 0.5;
+        let x1 = rock.position.x + rock.width * 0.5;
+        let z0 = rock.position.y - rock.depth * 0.5;
+        let z1 = rock.position.y + rock.depth * 0.5;
+        let y = ROCK_HEIGHT;
+        let b = 2.0;
+
+        add_quad(&mut mesh, [vec3(x0,y,z0), vec3(x0,y,z1), vec3(x1,y,z1), vec3(x1,y,z0)], rock.color);
+        add_quad(&mut mesh, [vec3(x0,y+0.1,z0), vec3(x0,y+0.1,z0+b), vec3(x1,y+0.1,z0+b), vec3(x1,y+0.1,z0)], BLACK);
+        add_quad(&mut mesh, [vec3(x0,y+0.1,z1-b), vec3(x0,y+0.1,z1), vec3(x1,y+0.1,z1), vec3(x1,y+0.1,z1-b)], BLACK);
+        add_quad(&mut mesh, [vec3(x0,y+0.1,z0+b), vec3(x0,y+0.1,z1-b), vec3(x0+b,y+0.1,z1-b), vec3(x0+b,y+0.1,z0+b)], BLACK);
+        add_quad(&mut mesh, [vec3(x1-b,y+0.1,z0+b), vec3(x1-b,y+0.1,z1-b), vec3(x1,y+0.1,z1-b), vec3(x1,y+0.1,z0+b)], BLACK);
+    }
+    mesh
+}
+
 fn hash(mut n: u32) -> u32 {
     n ^= n >> 16;
     n = n.wrapping_mul(0x7feb352d);
@@ -71,7 +107,7 @@ fn island_noise(gx: i32, gy: i32) -> f32 {
     broad * 0.76 + detail * 0.24
 }
 
-fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Vec<Rock> {
+fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
     let mut rocks = Vec::new();
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
     const ISLAND_THRESHOLD: f32 = 0.52;
@@ -94,20 +130,21 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Vec<Rock> {
             });
         }
     }
-    rocks
+    let mesh = build_chunk_mesh(&rocks);
+    Chunk { rocks, mesh }
 }
 
 fn update_loaded_chunks(
     player: Vec2,
     half_view_width: f32,
     half_view_height: f32,
-    chunks: &mut HashMap<(i32, i32), Vec<Rock>>,
+    chunks: &mut HashMap<(i32, i32), Chunk>,
 ) {
-    // Carrega chunks que cobrem toda a área visível, com uma margem de um chunk.
-    let min_x = ((player.x - half_view_width) / CHUNK_SIZE).floor() as i32 - 1;
-    let max_x = ((player.x + half_view_width) / CHUNK_SIZE).floor() as i32 + 1;
-    let min_y = ((player.y - half_view_height) / CHUNK_SIZE).floor() as i32 - 1;
-    let max_y = ((player.y + half_view_height) / CHUNK_SIZE).floor() as i32 + 1;
+    // Mantém somente os chunks que cobrem a área visível, sem margem extra.
+    let min_x = ((player.x - half_view_width) / CHUNK_SIZE).floor() as i32;
+    let max_x = ((player.x + half_view_width) / CHUNK_SIZE).floor() as i32;
+    let min_y = ((player.y - half_view_height) / CHUNK_SIZE).floor() as i32;
+    let max_y = ((player.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
     chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
     for y in min_y..=max_y {
@@ -118,13 +155,6 @@ fn update_loaded_chunks(
 }
 
 impl Rock {
-    fn draw(&self) {
-        let center = vec3(self.position.x, ROCK_HEIGHT / 2.0, self.position.y);
-        let size = vec3(self.width, ROCK_HEIGHT, self.depth);
-        draw_cube(center, size, None, self.color);
-        draw_cube_wires(center, size, BLACK);
-    }
-
     fn blocks(&self, position: Vec2) -> bool {
         let half = PLAYER_SIZE * 0.5;
         position.x + half > self.position.x - self.width * 0.5
@@ -139,7 +169,7 @@ impl Player {
         Self { position: vec2(0.0, 0.0) }
     }
 
-    fn update(&mut self, delta: f32, chunks: &HashMap<(i32, i32), Vec<Rock>>) {
+    fn update(&mut self, delta: f32, chunks: &HashMap<(i32, i32), Chunk>) {
         let mut direction = Vec2::ZERO;
         if is_key_down(KeyCode::W) { direction.y -= 1.0; }
         if is_key_down(KeyCode::S) { direction.y += 1.0; }
@@ -149,10 +179,10 @@ impl Player {
         if direction.length_squared() > 0.0 {
             let movement = direction.normalize() * PLAYER_SPEED * delta;
             let candidate_x = vec2(self.position.x + movement.x, self.position.y);
-            let blocked_x = chunks.values().any(|rs| rs.iter().any(|rock| rock.blocks(candidate_x)));
+            let blocked_x = chunks.values().any(|chunk| chunk.rocks.iter().any(|rock| rock.blocks(candidate_x)));
             if !blocked_x { self.position.x = candidate_x.x; }
             let candidate_y = vec2(self.position.x, self.position.y + movement.y);
-            let blocked_y = chunks.values().any(|rs| rs.iter().any(|rock| rock.blocks(candidate_y)));
+            let blocked_y = chunks.values().any(|chunk| chunk.rocks.iter().any(|rock| rock.blocks(candidate_y)));
             if !blocked_y { self.position.y = candidate_y.y; }
         }
 
@@ -182,7 +212,7 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut player = Player::new();
-    let mut chunks: HashMap<(i32, i32), Vec<Rock>> = HashMap::new();
+    let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -238,18 +268,14 @@ async fn main() {
         let view_top = player.position.y - half_view_height;
         let view_bottom = player.position.y + half_view_height;
 
-        for rs in chunks.values() {
-            for rock in rs {
-                let half_width = rock.width * 0.5;
-                let half_depth = rock.depth * 0.5;
-                let intersects_view =
-                    rock.position.x + half_width >= view_left
-                    && rock.position.x - half_width <= view_right
-                    && rock.position.y + half_depth >= view_top
-                    && rock.position.y - half_depth <= view_bottom;
-                if intersects_view {
-                    rock.draw();
-                }
+        // Culling por chunk e uma chamada de desenho por malha visível.
+        for (&(chunk_x, chunk_y), chunk) in &chunks {
+            let left = chunk_x as f32 * CHUNK_SIZE;
+            let top = chunk_y as f32 * CHUNK_SIZE;
+            let visible = left + CHUNK_SIZE >= view_left && left <= view_right
+                && top + CHUNK_SIZE >= view_top && top <= view_bottom;
+            if visible && !chunk.mesh.indices.is_empty() {
+                draw_mesh(&chunk.mesh);
             }
         }
 
