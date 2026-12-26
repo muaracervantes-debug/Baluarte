@@ -3,7 +3,7 @@ use macroquad::prelude::*;
 const PLAYER_SPEED: f32 = 220.0;
 const PLAYER_SIZE: f32 = 32.0;
 const PLAYER_HEIGHT: f32 = 18.0;
-const WORLD_SIZE: f32 = 4000.0;
+const WORLD_SIZE: f32 = 12800.0;
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 2.2;
 const ZOOM_SMOOTHING: f32 = 7.0;
@@ -164,7 +164,15 @@ async fn main() {
             Color::from_rgba(65, 125, 65, 255),
         );
 
-        for rock in &rocks { rock.draw(); }
+        // O mundo inteiro possui pedras geradas proceduralmente; desenha apenas as próximas
+        // do jogador para evitar renderizar milhares de blocos que estão fora da tela.
+        const ROCK_RENDER_DISTANCE: f32 = 3200.0;
+        let render_distance_squared = ROCK_RENDER_DISTANCE * ROCK_RENDER_DISTANCE;
+        for rock in &rocks {
+            if rock.position.distance_squared(player.position) <= render_distance_squared {
+                rock.draw();
+            }
+        }
 
         // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
         if show_grid {
