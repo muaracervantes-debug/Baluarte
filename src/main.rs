@@ -171,12 +171,12 @@ async fn main() {
             let line_color = Color::from_rgba(0, 0, 0, 190);
             let mut x = 0.0;
             while x <= WORLD_SIZE {
-                draw_line_3d(vec3(x, 0.5, 0.0), vec3(x, 0.5, WORLD_SIZE), 1.0, line_color);
+                draw_line_3d(vec3(x, 0.5, 0.0), vec3(x, 0.5, WORLD_SIZE), line_color);
                 x += ROCK_GRID;
             }
             let mut z = 0.0;
             while z <= WORLD_SIZE {
-                draw_line_3d(vec3(0.0, 0.5, z), vec3(WORLD_SIZE, 0.5, z), 1.0, line_color);
+                draw_line_3d(vec3(0.0, 0.5, z), vec3(WORLD_SIZE, 0.5, z), line_color);
                 z += ROCK_GRID;
             }
         }
