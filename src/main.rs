@@ -289,15 +289,15 @@ fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2
 // Impede que formações grandes se encostem. A prioridade baseada no hash
 // torna o resultado estável independentemente da ordem de geração dos chunks.
 fn formation_is_kept(tx: i32, ty: i32, radius: f32, seed: u32, settings: &GenerationSettings) -> bool {
-    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
+    let (center, _, _, _, _) = formation_candidate(tx, ty, settings);
     for oy in -2..=2 {
         for ox in -2..=2 {
             if ox == 0 && oy == 0 { continue; }
             let nx = tx + ox;
             let ny = ty + oy;
-            let (_, other_radius, _, _, other_seed) = formation_candidate(nx, ny, settings);
-            let dx = (center.x - formation_candidate(nx, ny, settings).0.x);
-            let dy = (center.y - formation_candidate(nx, ny, settings).0.y);
+            let (other_center, other_radius, _, _, other_seed) = formation_candidate(nx, ny, settings);
+            let dx = center.x - other_center.x;
+            let dy = center.y - other_center.y;
             let min_distance = radius + other_radius + 2.0;
             if dx * dx + dy * dy < min_distance * min_distance && other_seed < seed {
                 return false;
