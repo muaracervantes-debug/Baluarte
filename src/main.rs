@@ -82,10 +82,10 @@ impl Player {
 
     fn update(&mut self, delta: f32, rocks: &[Rock]) {
         let mut direction = Vec2::ZERO;
-        if is_key_down(KeyCode::W) { direction.y -= 1.0; }
-        if is_key_down(KeyCode::S) { direction.y += 1.0; }
-        if is_key_down(KeyCode::A) { direction.x -= 1.0; }
-        if is_key_down(KeyCode::D) { direction.x += 1.0; }
+        if is_key_down(KeyCode::W) { direction.y += 1.0; }
+        if is_key_down(KeyCode::S) { direction.y -= 1.0; }
+        if is_key_down(KeyCode::A) { direction.x += 1.0; }
+        if is_key_down(KeyCode::D) { direction.x -= 1.0; }
 
         if direction.length_squared() > 0.0 {
             let movement = direction.normalize() * PLAYER_SPEED * delta;
