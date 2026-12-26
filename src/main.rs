@@ -171,8 +171,8 @@ async fn main() {
             target: vec3(player.position.x, 0.0, player.position.y),
             up: vec3(0.0, 1.0, 0.0),
             fovy: 48.0,
-            near: 1.0,
-            far: 10000.0,
+            z_near: 1.0,
+            z_far: 10000.0,
             ..Default::default()
         };
 
