@@ -96,8 +96,6 @@ const CAMERA_HEIGHT: f32 = 2048.0;
 
 struct Rock {
     position: Vec2,
-    width: f32,
-    depth: f32,
     color: Color,
 }
 
@@ -217,20 +215,6 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
         }
     }
 
-    // Mantém os contornos pretos de cada pedra, sem alterar a aparência.
-    for rock in rocks {
-        let x0 = rock.position.x - rock.width * 0.5;
-        let x1 = rock.position.x + rock.width * 0.5;
-        let z0 = rock.position.y - rock.depth * 0.5;
-        let z1 = rock.position.y + rock.depth * 0.5;
-        let y = settings.rock_height + 0.1;
-        let b = 2.0;
-
-        add_quad(&mut mesh, [vec3(x0,y,z0), vec3(x0,y,z0+b), vec3(x1,y,z0+b), vec3(x1,y,z0)], BLACK);
-        add_quad(&mut mesh, [vec3(x0,y,z1-b), vec3(x0,y,z1), vec3(x1,y,z1), vec3(x1,y,z1-b)], BLACK);
-        add_quad(&mut mesh, [vec3(x0,y,z0+b), vec3(x0,y,z1-b), vec3(x0+b,y,z1-b), vec3(x0+b,y,z0+b)], BLACK);
-        add_quad(&mut mesh, [vec3(x1-b,y,z0+b), vec3(x1-b,y,z1-b), vec3(x1,y,z1-b), vec3(x1,y,z0+b)], BLACK);
-    }
     mesh
 }
 
@@ -306,8 +290,6 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> 
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
             rocks.push(Rock {
                 position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
-                width: ROCK_GRID,
-                depth: ROCK_GRID,
                 color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
             });
         }
