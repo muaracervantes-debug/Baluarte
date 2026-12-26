@@ -57,8 +57,8 @@ fn hash_unit(value: u32) -> f32 {
     (value % 10_000) as f32 / 10_000.0
 }
 
-fn draw_ground() {
-    let bounds = camera_world_bounds();
+fn draw_ground(camera_target: Vec2, zoom: f32) {
+    let bounds = camera_world_bounds(camera_target, zoom);
     let min_x = (bounds.x / TILE_SIZE).floor() as i32;
     let max_x = ((bounds.x + bounds.w) / TILE_SIZE).ceil() as i32;
     let min_y = (bounds.y / TILE_SIZE).floor() as i32;
@@ -102,15 +102,15 @@ fn draw_ground() {
         Color::from_rgba(151, 137, 91, 255));
 }
 
-fn camera_world_bounds() -> Rect {
-    let inverse = get_camera_matrix().inverse();
-    let top_left = inverse.transform_point2(Vec2::ZERO);
-    let bottom_right = inverse.transform_point2(vec2(screen_width(), screen_height()));
+fn camera_world_bounds(target: Vec2, zoom: f32) -> Rect {
+    // Camera2D is centered on the player; its visible world size is screen / (2 * zoom).
+    let half_width = screen_width() / (2.0 * zoom);
+    let half_height = screen_height() / (2.0 * zoom);
     Rect::new(
-        top_left.x.min(bottom_right.x),
-        top_left.y.min(bottom_right.y),
-        (bottom_right.x - top_left.x).abs(),
-        (bottom_right.y - top_left.y).abs(),
+        target.x - half_width,
+        target.y - half_height,
+        half_width * 2.0,
+        half_height * 2.0,
     )
 }
 
@@ -153,7 +153,7 @@ async fn main() {
         set_camera(&camera);
 
         clear_background(Color::from_rgba(48, 70, 49, 255));
-        draw_ground();
+        draw_ground(player.position, zoom);
         player.draw();
 
         set_default_camera();
