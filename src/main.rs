@@ -13,7 +13,7 @@ const ZOOM_SMOOTHING: f32 = 7.0;
 const ZOOM_STEP: f32 = 0.10;
 const ROCK_GRID: f32 = 128.0;
 const ROCK_HEIGHT: f32 = 100.0;
-const CAMERA_HEIGHT: f32 = 1050.0;
+const CAMERA_HEIGHT: f32 = 525.0;
 
 struct Player { position: Vec2 }
 
