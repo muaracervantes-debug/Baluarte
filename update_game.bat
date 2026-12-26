@@ -25,25 +25,33 @@ if not "%CURRENT_BRANCH%"=="feature/ground-terrain" (
     exit /b 1
 )
 
-set "STATUS_FILE=%TEMP%\baluarte_git_status_%RANDOM%.txt"
-git status --porcelain > "%STATUS_FILE%"
-for %%A in ("%STATUS_FILE%") do if %%~zA GTR 0 (
-    del "%STATUS_FILE%"
-    echo ERRO: Ha alteracoes locais nesta pasta.
-    echo Faca backup ou commit delas antes de atualizar.
-    pause
-    exit /b 1
-)
-del "%STATUS_FILE%"
-
+echo.
 echo Buscando as modificacoes mais recentes...
-git pull --ff-only origin feature/ground-terrain
+git fetch origin feature/ground-terrain
 if errorlevel 1 (
     echo.
-    echo Falha ao atualizar. Verifique sua conexao e o estado do repositorio.
+    echo Falha ao buscar atualizacoes. Verifique sua conexao.
     pause
     exit /b 1
 )
+
+echo.
+echo Substituindo os arquivos locais pela versao do GitHub...
+echo ATENCAO: alteracoes locais e arquivos nao rastreados serao descartados.
+git reset --hard origin/feature/ground-terrain
+if errorlevel 1 (
+    echo.
+    echo Falha ao substituir os arquivos locais.
+    pause
+    exit /b 1
+)
+
+git clean -fd
+if errorlevel 1 (
+    echo.
+    echo Aviso: nao foi possivel remover todos os arquivos locais nao rastreados.
+)
+
 echo.
 echo Atualizacao concluida. Abra run_game.bat para iniciar o jogo.
 pause
