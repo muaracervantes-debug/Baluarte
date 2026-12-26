@@ -11,7 +11,29 @@ const MAX_ZOOM: f32 = 1.5;
 const ZOOM_SMOOTHING: f32 = 7.0;
 const ZOOM_STEP: f32 = 0.10;
 const ROCK_GRID: f32 = 128.0;
-const ROCK_HEIGHT: f32 = 64.0;
+const DEFAULT_ROCK_HEIGHT: f32 = 64.0;
+const DEFAULT_BROAD: f32 = 0.075;
+const DEFAULT_DETAIL: f32 = 0.19;
+const DEFAULT_ISLAND_THRESHOLD: f32 = 0.52;
+
+#[derive(Clone, Copy)]
+struct GenerationSettings {
+    broad: f32,
+    detail: f32,
+    island_threshold: f32,
+    rock_height: f32,
+}
+
+impl Default for GenerationSettings {
+    fn default() -> Self {
+        Self {
+            broad: DEFAULT_BROAD,
+            detail: DEFAULT_DETAIL,
+            island_threshold: DEFAULT_ISLAND_THRESHOLD,
+            rock_height: DEFAULT_ROCK_HEIGHT,
+        }
+    }
+}
 const CAMERA_HEIGHT: f32 = 2048.0;
 
 struct Player { position: Vec2 }
@@ -45,7 +67,7 @@ fn same_color(a: Color, b: Color) -> bool {
 
 // Greedy meshing por células: combina superfícies superiores adjacentes
 // somente quando possuem a mesma cor. As bordas individuais são preservadas.
-fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
+fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Mesh {
     let cell_count = (CHUNK_CELLS * CHUNK_CELLS) as usize;
     let mut cells: Vec<Option<&Rock>> = vec![None; cell_count];
     for rock in rocks {
@@ -103,7 +125,7 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
             let x1 = x0 + width as f32 * ROCK_GRID;
             let z0 = (chunk_y * CHUNK_CELLS + y) as f32 * ROCK_GRID;
             let z1 = z0 + height as f32 * ROCK_GRID;
-            let top = ROCK_HEIGHT;
+            let top = settings.rock_height;
             add_quad(&mut mesh, [
                 vec3(x0, top, z0), vec3(x0, top, z1),
                 vec3(x1, top, z1), vec3(x1, top, z0),
@@ -125,16 +147,16 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
         let top = ROCK_HEIGHT;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
-        if !is_rock_cell(gx - 1, gy) {
+        if !is_rock_cell(gx - 1, gy, settings) {
             add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
         }
-        if !is_rock_cell(gx + 1, gy) {
+        if !is_rock_cell(gx + 1, gy, settings) {
             add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
         }
-        if !is_rock_cell(gx, gy - 1) {
+        if !is_rock_cell(gx, gy - 1, settings) {
             add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
         }
-        if !is_rock_cell(gx, gy + 1) {
+        if !is_rock_cell(gx, gy + 1, settings) {
             add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
         }
     }
@@ -145,7 +167,7 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
         let x1 = rock.position.x + rock.width * 0.5;
         let z0 = rock.position.y - rock.depth * 0.5;
         let z1 = rock.position.y + rock.depth * 0.5;
-        let y = ROCK_HEIGHT + 0.1;
+        let y = settings.rock_height + 0.1;
         let b = 2.0;
 
         add_quad(&mut mesh, [vec3(x0,y,z0), vec3(x0,y,z0+b), vec3(x1,y,z0+b), vec3(x1,y,z0)], BLACK);
@@ -196,27 +218,25 @@ fn value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * ty
 }
 
-fn island_noise(gx: i32, gy: i32) -> f32 {
+fn island_noise(gx: i32, gy: i32, settings: &GenerationSettings) -> f32 {
     let x = gx as f32;
     let y = gy as f32;
-    let broad = value_noise(x * 0.075, y * 0.075);
-    let detail = value_noise(x * 0.19 + 37.0, y * 0.19 + 19.0);
+    let broad = value_noise(x * settings.broad, y * settings.broad);
+    let detail = value_noise(x * settings.detail + 37.0, y * settings.detail + 19.0);
     broad * 0.76 + detail * 0.24
 }
 
-fn is_rock_cell(gx: i32, gy: i32) -> bool {
+fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
-    const ISLAND_THRESHOLD: f32 = 0.52;
     let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
     let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
     nx * nx + ny * ny >= SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS
-        && island_noise(gx, gy) >= ISLAND_THRESHOLD
+        && island_noise(gx, gy, settings) >= settings.island_threshold
 }
 
-fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
+fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
     let mut rocks = Vec::new();
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
-    const ISLAND_THRESHOLD: f32 = 0.52;
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
@@ -224,7 +244,7 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
             let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
             let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
             if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { continue; }
-            if island_noise(gx, gy) < ISLAND_THRESHOLD { continue; }
+            if island_noise(gx, gy, settings) < settings.island_threshold { continue; }
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
@@ -236,7 +256,7 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
             });
         }
     }
-    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y);
+    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings);
     Chunk { rocks, mesh }
 }
 
@@ -245,6 +265,7 @@ fn update_loaded_chunks(
     half_view_width: f32,
     half_view_height: f32,
     chunks: &mut HashMap<(i32, i32), Chunk>,
+    settings: &GenerationSettings,
 ) {
     // Mantém somente os chunks que cobrem a área visível, sem margem extra.
     let min_x = ((player.x - half_view_width) / CHUNK_SIZE).floor() as i32;
@@ -255,7 +276,7 @@ fn update_loaded_chunks(
     chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
     for y in min_y..=max_y {
         for x in min_x..=max_x {
-            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x, y));
+            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x, y, settings));
         }
     }
 }
@@ -315,6 +336,79 @@ fn window_conf() -> Conf {
     }
 }
 
+
+enum MenuAction { None, Save, Reset }
+
+fn draw_dev_menu(fields: &mut [String; 4], focused: &mut usize, status: &mut String) -> MenuAction {
+    let sw = screen_width();
+    let sh = screen_height();
+    let (mx, my) = mouse_position();
+    let clicked = is_mouse_button_pressed(MouseButton::Left);
+    let sidebar_w = (sw * 0.24).clamp(210.0, 300.0);
+
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(20, 23, 29, 255));
+    draw_rectangle(0.0, 0.0, sidebar_w, sh, Color::from_rgba(30, 35, 44, 255));
+    draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 23.0, WHITE);
+    draw_text("FERRAMENTAS", 28.0, 94.0, 15.0, GRAY);
+
+    let side_rect = Rect::new(12.0, 112.0, sidebar_w - 24.0, 48.0);
+    let side_hover = side_rect.contains(vec2(mx, my));
+    draw_rectangle(side_rect.x, side_rect.y, side_rect.w, side_rect.h,
+        if side_hover { Color::from_rgba(66, 83, 105, 255) } else { Color::from_rgba(48, 57, 70, 255) });
+    draw_text("Formacoes de pedras", 27.0, 142.0, 19.0, WHITE);
+
+    let content_x = sidebar_w + 42.0;
+    draw_text("Formacoes de pedras", content_x, 58.0, 30.0, WHITE);
+    draw_text("Altere os parametros e salve para regenerar o mundo.", content_x, 88.0, 17.0, LIGHTGRAY);
+
+    let labels = ["broad", "detail", "ISLAND_THRESHOLD", "ROCK_HEIGHT"];
+    let descriptions = [
+        "Frequencia da estrutura principal das ilhas.",
+        "Frequencia dos detalhes e irregularidades.",
+        "Limite minimo de ruido para criar uma pedra (0 a 1).",
+        "Altura vertical dos cubos.",
+    ];
+    let input_x = content_x + 300.0;
+    let input_w = (sw - input_x - 48.0).max(150.0);
+    for i in 0..4 {
+        let y = 145.0 + i as f32 * 105.0;
+        draw_text(labels[i], content_x, y + 8.0, 21.0, WHITE);
+        draw_text(descriptions[i], content_x, y + 32.0, 15.0, GRAY);
+        let rect = Rect::new(input_x, y - 14.0, input_w, 48.0);
+        let hover = rect.contains(vec2(mx, my));
+        draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+            if *focused == i { Color::from_rgba(55, 76, 101, 255) }
+            else if hover { Color::from_rgba(55, 61, 72, 255) }
+            else { Color::from_rgba(39, 44, 54, 255) });
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
+            if *focused == i { SKYBLUE } else { GRAY });
+        draw_text(&fields[i], rect.x + 12.0, rect.y + 31.0, 21.0, WHITE);
+        if clicked && rect.contains(vec2(mx, my)) { *focused = i; }
+    }
+
+    for ch in std::iter::from_fn(get_char_pressed) {
+        if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
+            fields[*focused].push(ch);
+        }
+    }
+    if is_key_pressed(KeyCode::Backspace) { fields[*focused].pop(); }
+
+    let button_y = sh - 92.0;
+    let save_rect = Rect::new(content_x, button_y, 150.0, 48.0);
+    let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 48.0);
+    draw_rectangle(save_rect.x, save_rect.y, save_rect.w, save_rect.h, Color::from_rgba(42, 125, 76, 255));
+    draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 31.0, 21.0, WHITE);
+    draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
+    draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 31.0, 21.0, WHITE);
+    if !status.is_empty() {
+        draw_text(status, content_x, sh - 25.0, 15.0, YELLOW);
+    }
+
+    if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
+    if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
+    MenuAction::None
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut player = Player::new();
@@ -322,19 +416,28 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(player.position, initial_half_width, initial_half_height, &mut chunks);
+    update_loaded_chunks(player.position, initial_half_width, initial_half_height, &mut chunks, &settings);
     let mut zoom = 1.0_f32;
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
     let mut show_grid = false;
+    let mut settings = GenerationSettings::default();
+    let mut draft_fields = [
+        settings.broad.to_string(),
+        settings.detail.to_string(),
+        settings.island_threshold.to_string(),
+        settings.rock_height.to_string(),
+    ];
+    let mut focused_field = 0usize;
+    let mut menu_status = String::new();
 
     loop {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) { paused = !paused; }
-        if is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
+        if !paused && is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
 
         let (_, wheel_y) = mouse_wheel();
-        if wheel_y != 0.0 {
+        if !paused && wheel_y != 0.0 {
             // Cada movimento do scroll altera o zoom em um passo pequeno e previsível.
             let steps = wheel_y.clamp(-3.0, 3.0);
             target_zoom = (target_zoom + steps * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -345,7 +448,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks);
+        update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
         if !paused { player.update(delta, &chunks); }
 
         let camera = Camera3D {
@@ -408,7 +511,53 @@ async fn main() {
 
         set_default_camera();
         if paused {
-            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::from_rgba(0, 0, 0, 110));
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut menu_status);
+            match action {
+                MenuAction::Save => {
+                    let parsed: Option<[f32; 4]> = (|| {
+                        Some([
+                            draft_fields[0].parse().ok()?,
+                            draft_fields[1].parse().ok()?,
+                            draft_fields[2].parse().ok()?,
+                            draft_fields[3].parse().ok()?,
+                        ])
+                    })();
+                    if let Some(values) = parsed {
+                        if values.iter().all(|v| v.is_finite())
+                            && values[0] > 0.0 && values[1] > 0.0
+                            && (0.0..=1.0).contains(&values[2])
+                            && values[3] > 0.0 && values[3] <= 10000.0
+                        {
+                            settings = GenerationSettings {
+                                broad: values[0],
+                                detail: values[1],
+                                island_threshold: values[2],
+                                rock_height: values[3],
+                            };
+                            chunks.clear();
+                            update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                            menu_status = "Alteracoes salvas e mundo regenerado.".to_owned();
+                        } else {
+                            menu_status = "Valores invalidos: frequencias > 0, threshold entre 0 e 1 e altura entre 0 e 10000.".to_owned();
+                        }
+                    } else {
+                        menu_status = "Preencha os quatro campos com numeros validos.".to_owned();
+                    }
+                }
+                MenuAction::Reset => {
+                    settings = GenerationSettings::default();
+                    draft_fields = [
+                        settings.broad.to_string(),
+                        settings.detail.to_string(),
+                        settings.island_threshold.to_string(),
+                        settings.rock_height.to_string(),
+                    ];
+                    chunks.clear();
+                    update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                    menu_status = "Valores padrao restaurados e mundo regenerado.".to_owned();
+                }
+                MenuAction::None => {}
+            }
         }
         next_frame().await;
     }
