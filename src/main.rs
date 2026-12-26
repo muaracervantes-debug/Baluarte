@@ -11,6 +11,7 @@ const ROCK_RENDER_DISTANCE: f32 = 3200.0;
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 2.2;
 const ZOOM_SMOOTHING: f32 = 7.0;
+const ZOOM_STEP: f32 = 0.10;
 const ROCK_GRID: f32 = 128.0;
 const ROCK_HEIGHT: f32 = 100.0;
 const CAMERA_HEIGHT: f32 = 1050.0;
@@ -188,7 +189,9 @@ async fn main() {
 
         let (_, wheel_y) = mouse_wheel();
         if wheel_y != 0.0 {
-            target_zoom = (target_zoom * 1.10_f32.powf(wheel_y)).clamp(MIN_ZOOM, MAX_ZOOM);
+            // Cada movimento do scroll altera o zoom em um passo pequeno e previsível.
+            let steps = wheel_y.clamp(-3.0, 3.0);
+            target_zoom = (target_zoom + steps * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
         }
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
