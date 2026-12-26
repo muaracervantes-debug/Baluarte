@@ -32,25 +32,79 @@ fn random01(seed: u32) -> f32 {
     hash(seed) as f32 / u32::MAX as f32
 }
 
+fn smoothstep(value: f32) -> f32 {
+    value * value * (3.0 - 2.0 * value)
+}
+
+fn lattice_random(x: i32, y: i32) -> f32 {
+    let seed = (x as u32).wrapping_mul(0x8da6b343)
+        ^ (y as u32).wrapping_mul(0xd8163841)
+        ^ 0xCB1AB31F;
+    random01(seed)
+}
+
+// Ruído contínuo interpolado entre pontos aleatórios da grade.
+fn value_noise(x: f32, y: f32) -> f32 {
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let tx = smoothstep(x - x.floor());
+    let ty = smoothstep(y - y.floor());
+
+    let a = lattice_random(x0, y0);
+    let b = lattice_random(x0 + 1, y0);
+    let c = lattice_random(x0, y0 + 1);
+    let d = lattice_random(x0 + 1, y0 + 1);
+
+    let top = a + (b - a) * tx;
+    let bottom = c + (d - c) * tx;
+    top + (bottom - top) * ty
+}
+
+fn island_noise(gx: u32, gy: u32) -> f32 {
+    let x = gx as f32;
+    let y = gy as f32;
+
+    // Frequência baixa forma grandes massas; frequência alta irregulariza as bordas.
+    let broad = value_noise(x * 0.075, y * 0.075);
+    let detail = value_noise(x * 0.19 + 37.0, y * 0.19 + 19.0);
+    broad * 0.76 + detail * 0.24
+}
+
 fn generate_rocks() -> Vec<Rock> {
     let mut rocks = Vec::new();
     let cells = (WORLD_SIZE / ROCK_GRID) as u32;
+    let spawn_grid_x = cells as f32 * 0.5;
+    let spawn_grid_y = cells as f32 * 0.5;
+    const SPAWN_CLEAR_RADIUS: f32 = 8.0;
+    const ISLAND_THRESHOLD: f32 = 0.52;
 
-    // Uma pedra no máximo por célula, centralizada e totalmente contida nela.
     for gy in 0..cells {
         for gx in 0..cells {
-            let seed = gx.wrapping_mul(73856093) ^ gy.wrapping_mul(19349663) ^ 0xBADA55;
-            if random01(seed) > 0.58 { continue; }
+            // Mantém um círculo totalmente livre ao redor do ponto inicial do jogador.
+            let dx = gx as f32 + 0.5 - spawn_grid_x;
+            let dy = gy as f32 + 0.5 - spawn_grid_y;
+            if dx * dx + dy * dy <= SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS {
+                continue;
+            }
 
-            // Cada bloco ocupa exatamente uma célula da grid.
-            let width = ROCK_GRID;
-            let depth = ROCK_GRID;
+            // Células próximas no campo de ruído tendem a compartilhar o mesmo estado,
+            // formando ilhas orgânicas em vez de pedras espalhadas aleatoriamente.
+            if island_noise(gx, gy) < ISLAND_THRESHOLD {
+                continue;
+            }
+
+            let seed = gx.wrapping_mul(73856093)
+                ^ gy.wrapping_mul(19349663)
+                ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
 
             rocks.push(Rock {
-                position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
-                width,
-                depth,
+                position: vec2(
+                    (gx as f32 + 0.5) * ROCK_GRID,
+                    (gy as f32 + 0.5) * ROCK_GRID,
+                ),
+                width: ROCK_GRID,
+                depth: ROCK_GRID,
                 color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
             });
         }
