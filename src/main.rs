@@ -3,7 +3,7 @@ use macroquad::prelude::*;
 const PLAYER_SPEED: f32 = 220.0;
 const PLAYER_SIZE: f32 = 28.0;
 const WORLD_SIZE: f32 = 4000.0;
-const GRID_SIZE: f32 = 64.0;
+const TILE_SIZE: f32 = 64.0;
 
 struct Player {
     position: Vec2,
@@ -19,18 +19,10 @@ impl Player {
     fn update(&mut self, delta: f32) {
         let mut direction = Vec2::ZERO;
 
-        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
-            direction.y -= 1.0;
-        }
-        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
-            direction.y += 1.0;
-        }
-        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
-            direction.x -= 1.0;
-        }
-        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
-            direction.x += 1.0;
-        }
+        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) { direction.y -= 1.0; }
+        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) { direction.y += 1.0; }
+        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) { direction.x -= 1.0; }
+        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) { direction.x += 1.0; }
 
         if direction.length_squared() > 0.0 {
             self.position += direction.normalize() * PLAYER_SPEED * delta;
@@ -48,64 +40,72 @@ impl Player {
             PLAYER_SIZE,
             Color::from_rgba(235, 190, 80, 255),
         );
-        draw_circle(
-            self.position.x,
-            self.position.y,
-            4.0,
-            Color::from_rgba(35, 30, 25, 255),
-        );
+        draw_circle(self.position.x, self.position.y, 4.0, Color::from_rgba(35, 30, 25, 255));
     }
 }
 
-fn draw_world() {
-    clear_background(Color::from_rgba(28, 38, 34, 255));
+// Deterministic hash keeps tile details stable while the camera moves.
+fn tile_hash(x: i32, y: i32, salt: u32) -> u32 {
+    let mut value = (x as u32).wrapping_mul(374_761_393)
+        ^ (y as u32).wrapping_mul(668_265_263)
+        ^ salt.wrapping_mul(2_246_822_519);
+    value = (value ^ (value >> 13)).wrapping_mul(1_274_126_177);
+    value ^ (value >> 16)
+}
 
-    let camera = camera_world_bounds();
-    let start_x = (camera.x / GRID_SIZE).floor() as i32;
-    let end_x = ((camera.x + camera.w) / GRID_SIZE).ceil() as i32;
-    let start_y = (camera.y / GRID_SIZE).floor() as i32;
-    let end_y = ((camera.y + camera.h) / GRID_SIZE).ceil() as i32;
+fn hash_unit(value: u32) -> f32 {
+    (value % 10_000) as f32 / 10_000.0
+}
 
-    for x in start_x..=end_x {
-        let world_x = x as f32 * GRID_SIZE;
-        draw_line(
-            world_x,
-            0.0,
-            world_x,
-            WORLD_SIZE,
-            1.0,
-            Color::from_rgba(48, 61, 53, 255),
-        );
+fn draw_ground() {
+    let bounds = camera_world_bounds();
+    let min_x = (bounds.x / TILE_SIZE).floor() as i32;
+    let max_x = ((bounds.x + bounds.w) / TILE_SIZE).ceil() as i32;
+    let min_y = (bounds.y / TILE_SIZE).floor() as i32;
+    let max_y = ((bounds.y + bounds.h) / TILE_SIZE).ceil() as i32;
+
+    for tile_y in min_y..=max_y {
+        for tile_x in min_x..=max_x {
+            let x = tile_x as f32 * TILE_SIZE;
+            let y = tile_y as f32 * TILE_SIZE;
+            if x < 0.0 || y < 0.0 || x >= WORLD_SIZE || y >= WORLD_SIZE { continue; }
+
+            let variation = (tile_hash(tile_x, tile_y, 0) % 17) as i16 - 8;
+            let color = Color::from_rgba(
+                (65_i16 + variation / 2) as u8,
+                (105_i16 + variation) as u8,
+                (58_i16 + variation / 2) as u8,
+                255,
+            );
+            let width = TILE_SIZE.min(WORLD_SIZE - x);
+            let height = TILE_SIZE.min(WORLD_SIZE - y);
+            draw_rectangle(x, y, width, height, color);
+
+            for detail in 0..5_u32 {
+                let seed = tile_hash(tile_x, tile_y, detail + 1);
+                let px = x + 5.0 + hash_unit(seed) * (width - 10.0).max(1.0);
+                let py = y + 5.0 + hash_unit(seed.rotate_left(11)) * (height - 10.0).max(1.0);
+
+                if detail % 3 == 0 {
+                    draw_circle(px, py, 1.2 + hash_unit(seed.rotate_left(5)),
+                        Color::from_rgba(87, 96, 76, 110));
+                } else {
+                    let lean = (hash_unit(seed.rotate_left(7)) - 0.5) * 5.0;
+                    draw_line(px, py + 2.0, px + lean, py - 2.0, 1.3,
+                        Color::from_rgba(43, 82, 48, 125));
+                }
+            }
+        }
     }
 
-    for y in start_y..=end_y {
-        let world_y = y as f32 * GRID_SIZE;
-        draw_line(
-            0.0,
-            world_y,
-            WORLD_SIZE,
-            world_y,
-            1.0,
-            Color::from_rgba(48, 61, 53, 255),
-        );
-    }
-
-    draw_rectangle_lines(
-        0.0,
-        0.0,
-        WORLD_SIZE,
-        WORLD_SIZE,
-        5.0,
-        Color::from_rgba(115, 130, 105, 255),
-    );
+    draw_rectangle_lines(0.0, 0.0, WORLD_SIZE, WORLD_SIZE, 5.0,
+        Color::from_rgba(151, 137, 91, 255));
 }
 
 fn camera_world_bounds() -> Rect {
-    let camera = get_camera_matrix();
-    let inverse = camera.inverse();
+    let inverse = get_camera_matrix().inverse();
     let top_left = inverse.transform_point2(Vec2::ZERO);
     let bottom_right = inverse.transform_point2(vec2(screen_width(), screen_height()));
-
     Rect::new(
         top_left.x.min(bottom_right.x),
         top_left.y.min(bottom_right.y),
@@ -132,7 +132,6 @@ async fn main() {
 
     loop {
         let delta = get_frame_time().min(0.05);
-
         if is_key_pressed(KeyCode::Equal) || is_key_pressed(KeyCode::KpAdd) {
             zoom = (zoom * 1.1).min(2.5);
         }
@@ -145,38 +144,24 @@ async fn main() {
         }
 
         player.update(delta);
-
-        let aspect = screen_width() / screen_height();
         let camera = Camera2D {
             target: player.position,
             zoom: vec2(2.0 * zoom / screen_width(), -2.0 * zoom / screen_height()),
             offset: vec2(0.0, 0.0),
             ..Default::default()
         };
-        let _ = aspect;
         set_camera(&camera);
 
-        draw_world();
+        clear_background(Color::from_rgba(48, 70, 49, 255));
+        draw_ground();
         player.draw();
 
         set_default_camera();
         draw_text("BALUARTE  |  PROTOTIPO", 20.0, 30.0, 24.0, WHITE);
         draw_text("WASD / SETAS: mover   +/-: zoom   R: reiniciar", 20.0, 56.0, 18.0, LIGHTGRAY);
-        draw_text(
-            &format!("POS: {:.0}, {:.0}", player.position.x, player.position.y),
-            20.0,
-            82.0,
-            16.0,
-            LIGHTGRAY,
-        );
-        draw_text(
-            &format!("FPS: {}", get_fps()),
-            screen_width() - 100.0,
-            30.0,
-            18.0,
-            LIGHTGRAY,
-        );
-
+        draw_text(&format!("POS: {:.0}, {:.0}", player.position.x, player.position.y),
+            20.0, 82.0, 16.0, LIGHTGRAY);
+        draw_text(&format!("FPS: {}", get_fps()), screen_width() - 100.0, 30.0, 18.0, LIGHTGRAY);
         next_frame().await;
     }
 }
