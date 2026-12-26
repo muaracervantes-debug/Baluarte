@@ -263,19 +263,23 @@ fn value_noise(x: f32, y: f32) -> f32 {
 fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2, f32, f32, f32, u32) {
     let seed = (tx as u32).wrapping_mul(0x9E3779B9)
         ^ (ty as u32).wrapping_mul(0x85EBCA6B) ^ 0xBADA551;
-    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
-    let jitter_x = (random01(seed.wrapping_add(11)) - 0.5) * spacing * 0.62;
-    let jitter_y = (random01(seed.wrapping_add(23)) - 0.5) * spacing * 0.62;
+    // Macrocelulas mais espaçadas permitem que as formações grandes
+    // tenham dimensões realmente diferentes das pequenas.
+    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
+    let jitter_x = (random01(seed.wrapping_add(11)) - 0.5) * spacing * 0.42;
+    let jitter_y = (random01(seed.wrapping_add(23)) - 0.5) * spacing * 0.42;
     let center = vec2((tx as f32 + 0.5) * spacing + jitter_x,
                       (ty as f32 + 0.5) * spacing + jitter_y);
 
+    // Raios medidos em células da grid: pequena, média e grande têm
+    // escalas espaciais distintas, não apenas contagens diferentes.
     let roll = random01(seed.wrapping_add(37));
     let size = if roll < 0.64 {
-        2.2 + random01(seed.wrapping_add(41)) * 2.0
+        2.5 + random01(seed.wrapping_add(41)) * 2.5
     } else if roll < 0.91 {
-        4.0 + random01(seed.wrapping_add(43)) * 2.8
+        6.5 + random01(seed.wrapping_add(43)) * 4.5
     } else {
-        6.8 + random01(seed.wrapping_add(47)) * 4.0
+        17.0 + random01(seed.wrapping_add(47)) * 10.0
     };
     let angle = random01(seed.wrapping_add(53)) * std::f32::consts::TAU;
     let aspect = 0.72 + random01(seed.wrapping_add(59)) * 0.56;
@@ -285,16 +289,16 @@ fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2
 // Impede que formações grandes se encostem. A prioridade baseada no hash
 // torna o resultado estável independentemente da ordem de geração dos chunks.
 fn formation_is_kept(tx: i32, ty: i32, radius: f32, seed: u32, settings: &GenerationSettings) -> bool {
-    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
-    for oy in -1..=1 {
-        for ox in -1..=1 {
+    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
+    for oy in -2..=2 {
+        for ox in -2..=2 {
             if ox == 0 && oy == 0 { continue; }
             let nx = tx + ox;
             let ny = ty + oy;
             let (_, other_radius, _, _, other_seed) = formation_candidate(nx, ny, settings);
-            let dx = ox as f32 * spacing;
-            let dy = oy as f32 * spacing;
-            let min_distance = radius + other_radius + 1.5;
+            let dx = (center.x - formation_candidate(nx, ny, settings).0.x);
+            let dy = (center.y - formation_candidate(nx, ny, settings).0.y);
+            let min_distance = radius + other_radius + 2.0;
             if dx * dx + dy * dy < min_distance * min_distance && other_seed < seed {
                 return false;
             }
@@ -309,14 +313,14 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
     if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { return false; }
 
-    let spacing = (1.0 / settings.broad.max(0.015) * 2.5).clamp(24.0, 48.0);
+    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
     let px = gx as f32 + 0.5;
     let py = gy as f32 + 0.5;
     let tx = (px / spacing).floor() as i32;
     let ty = (py / spacing).floor() as i32;
 
-    for oy in -1..=1 {
-        for ox in -1..=1 {
+    for oy in -2..=2 {
+        for ox in -2..=2 {
             let cx = tx + ox;
             let cy = ty + oy;
             let (center, radius, angle, aspect, seed) = formation_candidate(cx, cy, settings);
