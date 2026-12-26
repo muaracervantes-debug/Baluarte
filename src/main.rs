@@ -173,7 +173,7 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
         let z0 = gy as f32 * ROCK_GRID;
         let z1 = z0 + ROCK_GRID;
         let bottom = 0.0;
-        let top = ROCK_HEIGHT;
+        let top = settings.rock_height;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
         if !is_rock_cell(gx - 1, gy, settings) {
@@ -442,6 +442,7 @@ fn draw_dev_menu(fields: &mut [String; 4], focused: &mut usize, status: &mut Str
 async fn main() {
     let mut player = Player::new();
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
+    let mut settings = load_generation_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -450,7 +451,6 @@ async fn main() {
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
     let mut show_grid = false;
-    let mut settings = load_generation_settings();
     let mut draft_fields = [
         settings.broad.to_string(),
         settings.detail.to_string(),
