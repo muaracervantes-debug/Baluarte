@@ -1,9 +1,7 @@
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
-const PLAYER_SPEED: f32 = 220.0;
-const PLAYER_SIZE: f32 = 32.0;
-const PLAYER_HEIGHT: f32 = 18.0;
+const CAMERA_MOVE_SPEED: f32 = 700.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
 const MIN_ZOOM: f32 = 0.1;
@@ -65,7 +63,6 @@ fn save_generation_settings(settings: &GenerationSettings) -> std::io::Result<()
 }
 const CAMERA_HEIGHT: f32 = 2048.0;
 
-struct Player { position: Vec2 }
 
 struct Rock {
     position: Vec2,
@@ -290,17 +287,17 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> 
 }
 
 fn update_loaded_chunks(
-    player: Vec2,
+    camera_center: Vec2,
     half_view_width: f32,
     half_view_height: f32,
     chunks: &mut HashMap<(i32, i32), Chunk>,
     settings: &GenerationSettings,
 ) {
     // Mantém somente os chunks que cobrem a área visível, sem margem extra.
-    let min_x = ((player.x - half_view_width) / CHUNK_SIZE).floor() as i32;
-    let max_x = ((player.x + half_view_width) / CHUNK_SIZE).floor() as i32;
-    let min_y = ((player.y - half_view_height) / CHUNK_SIZE).floor() as i32;
-    let max_y = ((player.y + half_view_height) / CHUNK_SIZE).floor() as i32;
+    let min_x = ((camera_center.x - half_view_width) / CHUNK_SIZE).floor() as i32;
+    let max_x = ((camera_center.x + half_view_width) / CHUNK_SIZE).floor() as i32;
+    let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
+    let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
     chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
     for y in min_y..=max_y {
@@ -310,49 +307,6 @@ fn update_loaded_chunks(
     }
 }
 
-impl Rock {
-    fn blocks(&self, position: Vec2) -> bool {
-        let half = PLAYER_SIZE * 0.5;
-        position.x + half > self.position.x - self.width * 0.5
-            && position.x - half < self.position.x + self.width * 0.5
-            && position.y + half > self.position.y - self.depth * 0.5
-            && position.y - half < self.position.y + self.depth * 0.5
-    }
-}
-
-impl Player {
-    fn new() -> Self {
-        Self { position: vec2(0.0, 0.0) }
-    }
-
-    fn update(&mut self, delta: f32, chunks: &HashMap<(i32, i32), Chunk>) {
-        let mut direction = Vec2::ZERO;
-        if is_key_down(KeyCode::W) { direction.y -= 1.0; }
-        if is_key_down(KeyCode::S) { direction.y += 1.0; }
-        if is_key_down(KeyCode::A) { direction.x -= 1.0; }
-        if is_key_down(KeyCode::D) { direction.x += 1.0; }
-
-        if direction.length_squared() > 0.0 {
-            let movement = direction.normalize() * PLAYER_SPEED * delta;
-            let candidate_x = vec2(self.position.x + movement.x, self.position.y);
-            let blocked_x = chunks.values().any(|chunk| chunk.rocks.iter().any(|rock| rock.blocks(candidate_x)));
-            if !blocked_x { self.position.x = candidate_x.x; }
-            let candidate_y = vec2(self.position.x, self.position.y + movement.y);
-            let blocked_y = chunks.values().any(|chunk| chunk.rocks.iter().any(|rock| rock.blocks(candidate_y)));
-            if !blocked_y { self.position.y = candidate_y.y; }
-        }
-
-    }
-
-    fn draw(&self) {
-        draw_cube(
-            vec3(self.position.x, PLAYER_HEIGHT / 2.0, self.position.y),
-            vec3(PLAYER_SIZE, PLAYER_HEIGHT, PLAYER_SIZE),
-            None,
-            WHITE,
-        );
-    }
-}
 
 fn window_conf() -> Conf {
     Conf {
@@ -440,13 +394,13 @@ fn draw_dev_menu(fields: &mut [String; 4], focused: &mut usize, status: &mut Str
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let mut player = Player::new();
+    let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let mut settings = load_generation_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(player.position, initial_half_width, initial_half_height, &mut chunks, &settings);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings);
     let mut zoom = 1.0_f32;
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
@@ -477,12 +431,21 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
-        if !paused { player.update(delta, &chunks); }
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+        if !paused {
+            let mut direction = Vec2::ZERO;
+            if is_key_down(KeyCode::W) { direction.y -= 1.0; }
+            if is_key_down(KeyCode::S) { direction.y += 1.0; }
+            if is_key_down(KeyCode::A) { direction.x -= 1.0; }
+            if is_key_down(KeyCode::D) { direction.x += 1.0; }
+            if direction.length_squared() > 0.0 {
+                camera_center += direction.normalize() * CAMERA_MOVE_SPEED * delta / zoom;
+            }
+        }
 
         let camera = Camera3D {
-            position: vec3(player.position.x, camera_distance, player.position.y),
-            target: vec3(player.position.x, 0.0, player.position.y),
+            position: vec3(camera_center.x, camera_distance, camera_center.y),
+            target: vec3(camera_center.x, 0.0, camera_center.y),
             up: vec3(0.0, 0.0, -1.0),
             fovy: 48.0_f32.to_radians(),
             z_near: 1.0,
@@ -493,7 +456,7 @@ async fn main() {
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
         draw_plane(
-            vec3(player.position.x, -1.0, player.position.y),
+            vec3(camera_center.x, -1.0, camera_center.y),
             vec2(40000.0, 40000.0),
             None,
             Color::from_rgba(65, 125, 65, 255),
@@ -501,10 +464,10 @@ async fn main() {
         // Culling pelo retângulo visível da câmera, não por distância ao jogador.
         // Como a câmera olha verticalmente para baixo, os limites no chão são
         // derivados do FOV, da altura da câmera e da proporção da janela.
-        let view_left = player.position.x - half_view_width;
-        let view_right = player.position.x + half_view_width;
-        let view_top = player.position.y - half_view_height;
-        let view_bottom = player.position.y + half_view_height;
+        let view_left = camera_center.x - half_view_width;
+        let view_right = camera_center.x + half_view_width;
+        let view_top = camera_center.y - half_view_height;
+        let view_bottom = camera_center.y + half_view_height;
 
         // Culling por chunk e uma chamada de desenho por malha visível.
         for (&(chunk_x, chunk_y), chunk) in &chunks {
@@ -520,9 +483,9 @@ async fn main() {
         // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
         if show_grid {
             let line_color = Color::from_rgba(0, 0, 0, 190);
-            let min_x = (player.position.x / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
+            let min_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
             let max_x = min_x + ROCK_GRID * 40.0;
-            let min_y = (player.position.y / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
+            let min_y = (camera_center.y / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
             let max_y = min_y + ROCK_GRID * 40.0;
             let mut x = min_x;
             while x <= max_x {
@@ -535,8 +498,6 @@ async fn main() {
                 y += ROCK_GRID;
             }
         }
-
-        player.draw();
 
         set_default_camera();
         if paused {
@@ -567,7 +528,7 @@ async fn main() {
                                 Ok(()) => {
                                     settings = new_settings;
                                     chunks.clear();
-                                    update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                                    update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
                                     menu_status = "Alteracoes salvas em generation_settings.cfg e mundo regenerado.".to_owned();
                                 }
                                 Err(error) => {
@@ -593,7 +554,7 @@ async fn main() {
                                 settings.rock_height.to_string(),
                             ];
                             chunks.clear();
-                            update_loaded_chunks(player.position, half_view_width, half_view_height, &mut chunks, &settings);
+                            update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
                             menu_status = "Valores padrao restaurados e mundo regenerado.".to_owned();
                         }
                         Err(error) => {
