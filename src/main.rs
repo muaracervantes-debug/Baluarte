@@ -1,13 +1,13 @@
 use macroquad::prelude::*;
 use std::collections::HashMap;
 
-const CAMERA_MOVE_SPEED: f32 = 700.0;
+const DEFAULT_CAMERA_MOVE_SPEED: f32 = 700.0;
+const DEFAULT_MIN_ZOOM: f32 = 0.1;
+const DEFAULT_MAX_ZOOM: f32 = 1.5;
+const DEFAULT_ZOOM_STEP: f32 = 0.10;
+const ZOOM_SMOOTHING: f32 = 7.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
-const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 1.5;
-const ZOOM_SMOOTHING: f32 = 7.0;
-const ZOOM_STEP: f32 = 0.10;
 const ROCK_GRID: f32 = 128.0;
 const DEFAULT_ROCK_HEIGHT: f32 = 64.0;
 const DEFAULT_BROAD: f32 = 0.075;
@@ -21,6 +21,37 @@ struct GenerationSettings {
     island_threshold: f32,
     rock_height: f32,
 }
+
+#[derive(Clone, Copy)]
+struct CameraSettings {
+    move_speed: f32,
+    min_zoom: f32,
+    max_zoom: f32,
+    zoom_step: f32,
+}
+
+impl Default for CameraSettings {
+    fn default() -> Self {
+        Self { move_speed: DEFAULT_CAMERA_MOVE_SPEED, min_zoom: DEFAULT_MIN_ZOOM,
+            max_zoom: DEFAULT_MAX_ZOOM, zoom_step: DEFAULT_ZOOM_STEP }
+    }
+}
+
+fn load_camera_settings() -> CameraSettings {
+    let Ok(contents) = std::fs::read_to_string("generation_settings.cfg") else {
+        return CameraSettings::default();
+    };
+    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    if values.len() >= 8
+        && values[4].is_finite() && values[4] > 0.0 && values[4] <= 10000.0
+        && values[5].is_finite() && values[5] > 0.0 && values[5] <= 10.0
+        && values[6].is_finite() && values[6] > values[5] && values[6] <= 10.0
+        && values[7].is_finite() && values[7] > 0.0 && values[7] <= 10.0
+    {
+        CameraSettings { move_speed: values[4], min_zoom: values[5], max_zoom: values[6], zoom_step: values[7] }
+    } else { CameraSettings::default() }
+}
+
 
 impl Default for GenerationSettings {
     fn default() -> Self {
@@ -38,7 +69,7 @@ fn load_generation_settings() -> GenerationSettings {
         return GenerationSettings::default();
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() == 4 && values.iter().all(|v| v.is_finite())
+    if values.len() >= 4 && values.iter().take(4).all(|v| v.is_finite())
         && values[0] > 0.0 && values[1] > 0.0
         && (0.0..=1.0).contains(&values[2])
         && values[3] > 0.0 && values[3] <= 10000.0
@@ -54,12 +85,11 @@ fn load_generation_settings() -> GenerationSettings {
     }
 }
 
-fn save_generation_settings(settings: &GenerationSettings) -> std::io::Result<()> {
-    std::fs::write(
-        "generation_settings.cfg",
-        format!("{}\n{}\n{}\n{}\n",
-            settings.broad, settings.detail, settings.island_threshold, settings.rock_height),
-    )
+fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std::io::Result<()> {
+    std::fs::write("generation_settings.cfg", format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        settings.broad, settings.detail, settings.island_threshold, settings.rock_height,
+        camera.move_speed, camera.min_zoom, camera.max_zoom, camera.zoom_step))
 }
 const CAMERA_HEIGHT: f32 = 2048.0;
 
@@ -322,60 +352,67 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 4], focused: &mut usize, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 8], focused: &mut usize, page: &mut usize, status: &mut String) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
     let clicked = is_mouse_button_pressed(MouseButton::Left);
     let sidebar_w = (sw * 0.24).clamp(210.0, 300.0);
-
     draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(20, 23, 29, 255));
     draw_rectangle(0.0, 0.0, sidebar_w, sh, Color::from_rgba(30, 35, 44, 255));
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 23.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 15.0, GRAY);
 
-    let side_rect = Rect::new(12.0, 112.0, sidebar_w - 24.0, 48.0);
-    let side_hover = side_rect.contains(vec2(mx, my));
-    draw_rectangle(side_rect.x, side_rect.y, side_rect.w, side_rect.h,
-        if side_hover { Color::from_rgba(66, 83, 105, 255) } else { Color::from_rgba(48, 57, 70, 255) });
-    draw_text("Formacoes de pedras", 27.0, 142.0, 19.0, WHITE);
+    for (i, label) in ["Formacoes de pedras", "Camera"].iter().enumerate() {
+        let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
+        let active = *page == i;
+        let hover = rect.contains(vec2(mx, my));
+        draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+            if active { Color::from_rgba(66, 83, 105, 255) }
+            else if hover { Color::from_rgba(52, 61, 74, 255) }
+            else { Color::from_rgba(38, 45, 56, 255) });
+        draw_text(label, 27.0, rect.y + 30.0, 19.0, WHITE);
+        if clicked && rect.contains(vec2(mx, my)) { *page = i; *focused = i * 4; }
+    }
 
     let content_x = sidebar_w + 42.0;
-    draw_text("Formacoes de pedras", content_x, 58.0, 30.0, WHITE);
-    draw_text("Altere os parametros e salve para regenerar o mundo.", content_x, 88.0, 17.0, LIGHTGRAY);
-
-    let labels = ["broad", "detail", "ISLAND_THRESHOLD", "ROCK_HEIGHT"];
-    let descriptions = [
-        "Frequencia da estrutura principal das ilhas.",
-        "Frequencia dos detalhes e irregularidades.",
-        "Limite minimo de ruido para criar uma pedra (0 a 1).",
-        "Altura vertical dos cubos.",
-    ];
+    let (title, subtitle, labels, descriptions, offset) = if *page == 0 {
+        ("Formacoes de pedras", "Altere os parametros e salve para regenerar o mundo.",
+         ["broad", "detail", "ISLAND_THRESHOLD", "ROCK_HEIGHT"],
+         ["Frequencia da estrutura principal das ilhas.", "Frequencia dos detalhes e irregularidades.",
+          "Limite minimo de ruido para criar uma pedra (0 a 1).", "Altura vertical dos cubos."], 0usize)
+    } else {
+        ("Camera", "Configure a movimentacao e os limites de zoom.",
+         ["Velocidade de movimento", "Zoom minimo", "Zoom maximo", "Avanco do zoom"],
+         ["Velocidade de deslocamento da camera.", "Menor nivel de zoom permitido.",
+          "Maior nivel de zoom permitido.", "Variacao do zoom a cada passo do scroll."], 4usize)
+    };
+    draw_text(title, content_x, 58.0, 30.0, WHITE);
+    draw_text(subtitle, content_x, 88.0, 17.0, LIGHTGRAY);
     let input_x = content_x + 300.0;
     let input_w = (sw - input_x - 48.0).max(150.0);
     for i in 0..4 {
+        let index = offset + i;
         let y = 145.0 + i as f32 * 105.0;
         draw_text(labels[i], content_x, y + 8.0, 21.0, WHITE);
         draw_text(descriptions[i], content_x, y + 32.0, 15.0, GRAY);
         let rect = Rect::new(input_x, y - 14.0, input_w, 48.0);
         let hover = rect.contains(vec2(mx, my));
         draw_rectangle(rect.x, rect.y, rect.w, rect.h,
-            if *focused == i { Color::from_rgba(55, 76, 101, 255) }
+            if *focused == index { Color::from_rgba(55, 76, 101, 255) }
             else if hover { Color::from_rgba(55, 61, 72, 255) }
             else { Color::from_rgba(39, 44, 54, 255) });
         draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
-            if *focused == i { SKYBLUE } else { GRAY });
-        draw_text(&fields[i], rect.x + 12.0, rect.y + 31.0, 21.0, WHITE);
-        if clicked && rect.contains(vec2(mx, my)) { *focused = i; }
+            if *focused == index { SKYBLUE } else { GRAY });
+        draw_text(&fields[index], rect.x + 12.0, rect.y + 31.0, 21.0, WHITE);
+        if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
     }
-
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
             fields[*focused].push(ch);
         }
     }
     if is_key_pressed(KeyCode::Backspace) { fields[*focused].pop(); }
-
     let button_y = sh - 92.0;
     let save_rect = Rect::new(content_x, button_y, 150.0, 48.0);
     let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 48.0);
@@ -383,10 +420,7 @@ fn draw_dev_menu(fields: &mut [String; 4], focused: &mut usize, status: &mut Str
     draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 31.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
     draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 31.0, 21.0, WHITE);
-    if !status.is_empty() {
-        draw_text(status, content_x, sh - 25.0, 15.0, YELLOW);
-    }
-
+    if !status.is_empty() { draw_text(status, content_x, sh - 25.0, 15.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
     MenuAction::None
@@ -397,12 +431,13 @@ async fn main() {
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let mut settings = load_generation_settings();
+    let mut camera_settings = load_camera_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
     update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings);
-    let mut zoom = 1.0_f32;
-    let mut target_zoom = 1.0_f32;
+    let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+    let mut target_zoom = zoom;
     let mut paused = false;
     let mut show_grid = false;
     let mut draft_fields = [
@@ -423,7 +458,7 @@ async fn main() {
         if !paused && wheel_y != 0.0 {
             // Cada movimento do scroll altera o zoom em um passo pequeno e previsível.
             let steps = wheel_y.clamp(-3.0, 3.0);
-            target_zoom = (target_zoom + steps * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+            target_zoom = (target_zoom + steps * camera_settings.zoom_step).clamp(camera_settings.min_zoom, camera_settings.max_zoom);
         }
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
@@ -439,7 +474,7 @@ async fn main() {
             if is_key_down(KeyCode::A) { direction.x -= 1.0; }
             if is_key_down(KeyCode::D) { direction.x += 1.0; }
             if direction.length_squared() > 0.0 {
-                camera_center += direction.normalize() * CAMERA_MOVE_SPEED * delta / zoom;
+                camera_center += direction.normalize() * camera_settings.move_speed * delta / zoom;
             }
         }
 
@@ -501,64 +536,77 @@ async fn main() {
 
         set_default_camera();
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut menu_status);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_status);
             match action {
                 MenuAction::Save => {
-                    let parsed: Option<[f32; 4]> = (|| {
-                        Some([
-                            draft_fields[0].parse().ok()?,
-                            draft_fields[1].parse().ok()?,
-                            draft_fields[2].parse().ok()?,
-                            draft_fields[3].parse().ok()?,
-                        ])
-                    })();
-                    if let Some(values) = parsed {
-                        if values.iter().all(|v| v.is_finite())
-                            && values[0] > 0.0 && values[1] > 0.0
-                            && (0.0..=1.0).contains(&values[2])
-                            && values[3] > 0.0 && values[3] <= 10000.0
-                        {
-                            let new_settings = GenerationSettings {
-                                broad: values[0],
-                                detail: values[1],
-                                island_threshold: values[2],
-                                rock_height: values[3],
-                            };
-                            match save_generation_settings(&new_settings) {
+                    let offset = selected_page * 4;
+                    let parsed: Option<[f32; 4]> = (|| Some([
+                        draft_fields[offset].parse().ok()?,
+                        draft_fields[offset + 1].parse().ok()?,
+                        draft_fields[offset + 2].parse().ok()?,
+                        draft_fields[offset + 3].parse().ok()?,
+                    ]))();
+                    if let Some(v) = parsed {
+                        if !v.iter().all(|x| x.is_finite()) {
+                            menu_status = "Todos os campos precisam conter numeros validos.".to_owned();
+                        } else if selected_page == 0 {
+                            if v[0] > 0.0 && v[1] > 0.0 && (0.0..=1.0).contains(&v[2]) && v[3] > 0.0 && v[3] <= 10000.0 {
+                                let updated = GenerationSettings { broad:v[0], detail:v[1], island_threshold:v[2], rock_height:v[3] };
+                                match save_settings(&updated, &camera_settings) {
+                                    Ok(()) => {
+                                        settings = updated;
+                                        chunks.clear();
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+                                        menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
+                                    }
+                                    Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
+                                }
+                            } else { menu_status = "Frequencias > 0, threshold entre 0 e 1 e altura entre 0 e 10000.".to_owned(); }
+                        } else if v[0] > 0.0 && v[0] <= 10000.0 && v[1] > 0.0 && v[1] <= 10.0
+                            && v[2] > v[1] && v[2] <= 10.0 && v[3] > 0.0 && v[3] <= 10.0 {
+                            let updated = CameraSettings { move_speed:v[0], min_zoom:v[1], max_zoom:v[2], zoom_step:v[3] };
+                            match save_settings(&settings, &updated) {
                                 Ok(()) => {
-                                    settings = new_settings;
-                                    chunks.clear();
-                                    update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
-                                    menu_status = "Alteracoes salvas em generation_settings.cfg e mundo regenerado.".to_owned();
+                                    camera_settings = updated;
+                                    zoom = zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+                                    target_zoom = target_zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+                                    menu_status = "Configuracoes da camera salvas.".to_owned();
                                 }
-                                Err(error) => {
-                                    menu_status = format!("Nao foi possivel salvar: {}", error);
-                                }
+                                Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
                             }
-                        } else {
-                            menu_status = "Valores invalidos: frequencias > 0, threshold entre 0 e 1 e altura entre 0 e 10000.".to_owned();
-                        }
-                    } else {
-                        menu_status = "Preencha os quatro campos com numeros validos.".to_owned();
-                    }
+                        } else { menu_status = "Velocidade > 0; zoom minimo > 0; maximo > minimo; avanco > 0. Limite de zoom: 10.".to_owned(); }
+                    } else { menu_status = "Preencha os quatro campos com numeros validos.".to_owned(); }
                 }
                 MenuAction::Reset => {
-                    let defaults = GenerationSettings::default();
-                    match save_generation_settings(&defaults) {
-                        Ok(()) => {
-                            settings = defaults;
-                            draft_fields = [
-                                settings.broad.to_string(),
-                                settings.detail.to_string(),
-                                settings.island_threshold.to_string(),
-                                settings.rock_height.to_string(),
-                            ];
-                            chunks.clear();
-                            update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
-                            menu_status = "Valores padrao restaurados e mundo regenerado.".to_owned();
+                    if selected_page == 0 {
+                        let defaults = GenerationSettings::default();
+                        match save_settings(&defaults, &camera_settings) {
+                            Ok(()) => {
+                                settings = defaults;
+                                draft_fields[0] = settings.broad.to_string();
+                                draft_fields[1] = settings.detail.to_string();
+                                draft_fields[2] = settings.island_threshold.to_string();
+                                draft_fields[3] = settings.rock_height.to_string();
+                                chunks.clear();
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+                                menu_status = "Valores padrao das formacoes restaurados.".to_owned();
+                            }
+                            Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
                         }
-                        Err(error) => {
-                            menu_status = format!("Nao foi possivel restaurar os padroes: {}", error);
+                    } else {
+                        let defaults = CameraSettings::default();
+                        match save_settings(&settings, &defaults) {
+                            Ok(()) => {
+                                camera_settings = defaults;
+                                draft_fields[4] = camera_settings.move_speed.to_string();
+                                draft_fields[5] = camera_settings.min_zoom.to_string();
+                                draft_fields[6] = camera_settings.max_zoom.to_string();
+                                draft_fields[7] = camera_settings.zoom_step.to_string();
+                                zoom = zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+                                target_zoom = target_zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+                                menu_status = "Valores padrao da camera restaurados.".to_owned();
+                            }
+                            Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
                         }
                     }
                 }
