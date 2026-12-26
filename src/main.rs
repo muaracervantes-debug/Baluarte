@@ -59,7 +59,7 @@ impl Player {
         draw_circle(head.x, head.y, 6.5, Color::from_rgba(205, 158, 112, 255));
         draw_circle(head.x, head.y, 6.5, Color::from_rgba(225, 184, 132, 255));
         let hood = head + back * 2.0;
-        draw_arc(hood.x, hood.y, 7.0, 0.0, 180.0, 12, 3.0, Color::from_rgba(112, 76, 48, 255));
+        draw_arc(hood.x, hood.y, 12, 0.0, 180.0, 7.0, 3.0, Color::from_rgba(112, 76, 48, 255));
 
         let eye = head + self.facing * 4.0;
         draw_circle(eye.x, eye.y, 1.2, Color::from_rgba(35, 30, 25, 255));
