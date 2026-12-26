@@ -97,10 +97,10 @@ impl Player {
 
     fn update(&mut self, delta: f32, rocks: &[Rock]) {
         let mut direction = Vec2::ZERO;
-        if is_key_down(KeyCode::W) { direction.y -= 1.0; }
-        if is_key_down(KeyCode::S) { direction.y += 1.0; }
-        if is_key_down(KeyCode::A) { direction.x -= 1.0; }
-        if is_key_down(KeyCode::D) { direction.x += 1.0; }
+        if is_key_down(KeyCode::W) { direction.y += 1.0; }
+        if is_key_down(KeyCode::S) { direction.y -= 1.0; }
+        if is_key_down(KeyCode::A) { direction.x += 1.0; }
+        if is_key_down(KeyCode::D) { direction.x -= 1.0; }
 
         if direction.length_squared() > 0.0 {
             let movement = direction.normalize() * PLAYER_SPEED * delta;
@@ -163,13 +163,10 @@ async fn main() {
 
         let camera_distance = CAMERA_HEIGHT / zoom;
         let camera = Camera3D {
-            position: vec3(
-                player.position.x,
-                camera_distance,
-                player.position.y + camera_distance * 0.62,
-            ),
+            // Visao diretamente de cima, sem inclinacao nem perspectiva lateral.
+            position: vec3(player.position.x, camera_distance, player.position.y),
             target: vec3(player.position.x, 0.0, player.position.y),
-            up: vec3(0.0, 1.0, 0.0),
+            up: vec3(0.0, 0.0, 1.0),
             fovy: 48.0,
             z_near: 1.0,
             z_far: 10000.0,
