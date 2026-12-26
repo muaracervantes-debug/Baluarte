@@ -1,13 +1,13 @@
 use macroquad::prelude::*;
 
 const PLAYER_SPEED: f32 = 220.0;
-const PLAYER_SIZE: f32 = 24.0;
+const PLAYER_SIZE: f32 = 32.0;
 const PLAYER_HEIGHT: f32 = 18.0;
 const WORLD_SIZE: f32 = 4000.0;
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 2.2;
 const ZOOM_SMOOTHING: f32 = 7.0;
-const ROCK_GRID: f32 = 200.0;
+const ROCK_GRID: f32 = 128.0;
 const ROCK_HEIGHT: f32 = 100.0;
 const CAMERA_HEIGHT: f32 = 1050.0;
 
