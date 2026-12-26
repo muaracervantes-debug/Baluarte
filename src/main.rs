@@ -36,25 +36,91 @@ fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
-fn build_chunk_mesh(rocks: &[Rock]) -> Mesh {
+fn same_color(a: Color, b: Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+// Greedy meshing por células: combina superfícies superiores adjacentes
+// somente quando possuem a mesma cor. As bordas individuais são preservadas.
+fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32) -> Mesh {
+    let cell_count = (CHUNK_CELLS * CHUNK_CELLS) as usize;
+    let mut cells: Vec<Option<&Rock>> = vec![None; cell_count];
+    for rock in rocks {
+        let gx = (rock.position.x / ROCK_GRID).floor() as i32;
+        let gy = (rock.position.y / ROCK_GRID).floor() as i32;
+        let lx = gx - chunk_x * CHUNK_CELLS;
+        let ly = gy - chunk_y * CHUNK_CELLS;
+        if (0..CHUNK_CELLS).contains(&lx) && (0..CHUNK_CELLS).contains(&ly) {
+            cells[(ly * CHUNK_CELLS + lx) as usize] = Some(rock);
+        }
+    }
+
+    let mut visited = vec![false; cell_count];
     let mut mesh = Mesh {
-        vertices: Vec::with_capacity(rocks.len() * 20),
-        indices: Vec::with_capacity(rocks.len() * 30),
+        vertices: Vec::with_capacity(rocks.len() * 18),
+        indices: Vec::with_capacity(rocks.len() * 27),
         texture: None,
     };
+
+    // Mescla retângulos de células ocupadas e com cores idênticas.
+    for y in 0..CHUNK_CELLS {
+        for x in 0..CHUNK_CELLS {
+            let index = (y * CHUNK_CELLS + x) as usize;
+            let Some(rock) = cells[index] else { continue };
+            if visited[index] { continue; }
+
+            let color = rock.color;
+            let mut width = 1;
+            while x + width < CHUNK_CELLS {
+                let next = (y * CHUNK_CELLS + x + width) as usize;
+                if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
+                    break;
+                }
+                width += 1;
+            }
+
+            let mut height = 1;
+            'expand: while y + height < CHUNK_CELLS {
+                for dx in 0..width {
+                    let next = ((y + height) * CHUNK_CELLS + x + dx) as usize;
+                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
+                        break 'expand;
+                    }
+                }
+                height += 1;
+            }
+
+            for dy in 0..height {
+                for dx in 0..width {
+                    visited[((y + dy) * CHUNK_CELLS + x + dx) as usize] = true;
+                }
+            }
+
+            let x0 = (chunk_x * CHUNK_CELLS + x) as f32 * ROCK_GRID;
+            let x1 = x0 + width as f32 * ROCK_GRID;
+            let z0 = (chunk_y * CHUNK_CELLS + y) as f32 * ROCK_GRID;
+            let z1 = z0 + height as f32 * ROCK_GRID;
+            let top = ROCK_HEIGHT;
+            add_quad(&mut mesh, [
+                vec3(x0, top, z0), vec3(x0, top, z1),
+                vec3(x1, top, z1), vec3(x1, top, z0),
+            ], color);
+        }
+    }
+
+    // Mantém os contornos pretos de cada pedra, sem alterar a aparência.
     for rock in rocks {
         let x0 = rock.position.x - rock.width * 0.5;
         let x1 = rock.position.x + rock.width * 0.5;
         let z0 = rock.position.y - rock.depth * 0.5;
         let z1 = rock.position.y + rock.depth * 0.5;
-        let y = ROCK_HEIGHT;
+        let y = ROCK_HEIGHT + 0.1;
         let b = 2.0;
 
-        add_quad(&mut mesh, [vec3(x0,y,z0), vec3(x0,y,z1), vec3(x1,y,z1), vec3(x1,y,z0)], rock.color);
-        add_quad(&mut mesh, [vec3(x0,y+0.1,z0), vec3(x0,y+0.1,z0+b), vec3(x1,y+0.1,z0+b), vec3(x1,y+0.1,z0)], BLACK);
-        add_quad(&mut mesh, [vec3(x0,y+0.1,z1-b), vec3(x0,y+0.1,z1), vec3(x1,y+0.1,z1), vec3(x1,y+0.1,z1-b)], BLACK);
-        add_quad(&mut mesh, [vec3(x0,y+0.1,z0+b), vec3(x0,y+0.1,z1-b), vec3(x0+b,y+0.1,z1-b), vec3(x0+b,y+0.1,z0+b)], BLACK);
-        add_quad(&mut mesh, [vec3(x1-b,y+0.1,z0+b), vec3(x1-b,y+0.1,z1-b), vec3(x1,y+0.1,z1-b), vec3(x1,y+0.1,z0+b)], BLACK);
+        add_quad(&mut mesh, [vec3(x0,y,z0), vec3(x0,y,z0+b), vec3(x1,y,z0+b), vec3(x1,y,z0)], BLACK);
+        add_quad(&mut mesh, [vec3(x0,y,z1-b), vec3(x0,y,z1), vec3(x1,y,z1), vec3(x1,y,z1-b)], BLACK);
+        add_quad(&mut mesh, [vec3(x0,y,z0+b), vec3(x0,y,z1-b), vec3(x0+b,y,z1-b), vec3(x0+b,y,z0+b)], BLACK);
+        add_quad(&mut mesh, [vec3(x1-b,y,z0+b), vec3(x1-b,y,z1-b), vec3(x1,y,z1-b), vec3(x1,y,z0+b)], BLACK);
     }
     mesh
 }
@@ -130,7 +196,7 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Chunk {
             });
         }
     }
-    let mesh = build_chunk_mesh(&rocks);
+    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y);
     Chunk { rocks, mesh }
 }
 
