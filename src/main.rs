@@ -1,9 +1,13 @@
 use macroquad::prelude::*;
+use std::collections::HashMap;
 
 const PLAYER_SPEED: f32 = 220.0;
 const PLAYER_SIZE: f32 = 32.0;
 const PLAYER_HEIGHT: f32 = 18.0;
-const WORLD_SIZE: f32 = 12800.0;
+const CHUNK_CELLS: i32 = 16;
+const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
+const CHUNK_RADIUS: i32 = 2;
+const ROCK_RENDER_DISTANCE: f32 = 3200.0;
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 2.2;
 const ZOOM_SMOOTHING: f32 = 7.0;
@@ -60,49 +64,31 @@ fn value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * ty
 }
 
-fn island_noise(gx: u32, gy: u32) -> f32 {
+fn island_noise(gx: i32, gy: i32) -> f32 {
     let x = gx as f32;
     let y = gy as f32;
-
-    // Frequência baixa forma grandes massas; frequência alta irregulariza as bordas.
     let broad = value_noise(x * 0.075, y * 0.075);
     let detail = value_noise(x * 0.19 + 37.0, y * 0.19 + 19.0);
     broad * 0.76 + detail * 0.24
 }
 
-fn generate_rocks() -> Vec<Rock> {
+fn generate_chunk(chunk_x: i32, chunk_y: i32) -> Vec<Rock> {
     let mut rocks = Vec::new();
-    let cells = (WORLD_SIZE / ROCK_GRID) as u32;
-    let spawn_grid_x = cells as f32 * 0.5;
-    let spawn_grid_y = cells as f32 * 0.5;
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
     const ISLAND_THRESHOLD: f32 = 0.52;
-
-    for gy in 0..cells {
-        for gx in 0..cells {
-            // Mantém um círculo totalmente livre ao redor do ponto inicial do jogador.
-            let dx = gx as f32 + 0.5 - spawn_grid_x;
-            let dy = gy as f32 + 0.5 - spawn_grid_y;
-            if dx * dx + dy * dy <= SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS {
-                continue;
-            }
-
-            // Células próximas no campo de ruído tendem a compartilhar o mesmo estado,
-            // formando ilhas orgânicas em vez de pedras espalhadas aleatoriamente.
-            if island_noise(gx, gy) < ISLAND_THRESHOLD {
-                continue;
-            }
-
-            let seed = gx.wrapping_mul(73856093)
-                ^ gy.wrapping_mul(19349663)
-                ^ 0xBADA55;
+    for ly in 0..CHUNK_CELLS {
+        for lx in 0..CHUNK_CELLS {
+            let gx = chunk_x * CHUNK_CELLS + lx;
+            let gy = chunk_y * CHUNK_CELLS + ly;
+            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
+            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
+            if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { continue; }
+            if island_noise(gx, gy) < ISLAND_THRESHOLD { continue; }
+            let seed = (gx as u32).wrapping_mul(73856093)
+                ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
-
             rocks.push(Rock {
-                position: vec2(
-                    (gx as f32 + 0.5) * ROCK_GRID,
-                    (gy as f32 + 0.5) * ROCK_GRID,
-                ),
+                position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
                 width: ROCK_GRID,
                 depth: ROCK_GRID,
                 color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
@@ -110,6 +96,17 @@ fn generate_rocks() -> Vec<Rock> {
         }
     }
     rocks
+}
+
+fn update_loaded_chunks(player: Vec2, chunks: &mut HashMap<(i32, i32), Vec<Rock>>) {
+    let pcx = (player.x / CHUNK_SIZE).floor() as i32;
+    let pcy = (player.y / CHUNK_SIZE).floor() as i32;
+    chunks.retain(|&(x, y), _| (x - pcx).abs() <= CHUNK_RADIUS && (y - pcy).abs() <= CHUNK_RADIUS);
+    for y in (pcy - CHUNK_RADIUS)..=(pcy + CHUNK_RADIUS) {
+        for x in (pcx - CHUNK_RADIUS)..=(pcx + CHUNK_RADIUS) {
+            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x, y));
+        }
+    }
 }
 
 impl Rock {
@@ -131,10 +128,10 @@ impl Rock {
 
 impl Player {
     fn new() -> Self {
-        Self { position: vec2(WORLD_SIZE / 2.0, WORLD_SIZE / 2.0) }
+        Self { position: vec2(0.0, 0.0) }
     }
 
-    fn update(&mut self, delta: f32, rocks: &[Rock]) {
+    fn update(&mut self, delta: f32, chunks: &HashMap<(i32, i32), Vec<Rock>>) {
         let mut direction = Vec2::ZERO;
         if is_key_down(KeyCode::W) { direction.y += 1.0; }
         if is_key_down(KeyCode::S) { direction.y -= 1.0; }
@@ -144,14 +141,13 @@ impl Player {
         if direction.length_squared() > 0.0 {
             let movement = direction.normalize() * PLAYER_SPEED * delta;
             let candidate_x = vec2(self.position.x + movement.x, self.position.y);
-            if !rocks.iter().any(|rock| rock.blocks(candidate_x)) { self.position.x = candidate_x.x; }
+            let blocked_x = chunks.values().any(|rs| rs.iter().any(|rock| rock.blocks(candidate_x)));
+            if !blocked_x { self.position.x = candidate_x.x; }
             let candidate_y = vec2(self.position.x, self.position.y + movement.y);
-            if !rocks.iter().any(|rock| rock.blocks(candidate_y)) { self.position.y = candidate_y.y; }
+            let blocked_y = chunks.values().any(|rs| rs.iter().any(|rock| rock.blocks(candidate_y)));
+            if !blocked_y { self.position.y = candidate_y.y; }
         }
 
-        let half = PLAYER_SIZE / 2.0;
-        self.position.x = self.position.x.clamp(half, WORLD_SIZE - half);
-        self.position.y = self.position.y.clamp(half, WORLD_SIZE - half);
     }
 
     fn draw(&self) {
@@ -178,7 +174,8 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut player = Player::new();
-    let rocks = generate_rocks();
+    let mut chunks: HashMap<(i32, i32), Vec<Rock>> = HashMap::new();
+    update_loaded_chunks(player.position, &mut chunks);
     let mut zoom = 1.0_f32;
     let mut target_zoom = 1.0_f32;
     let mut paused = false;
@@ -196,7 +193,8 @@ async fn main() {
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
 
-        if !paused { player.update(delta, &rocks); }
+        if !paused { player.update(delta, &chunks); }
+        update_loaded_chunks(player.position, &mut chunks);
 
         let camera_distance = CAMERA_HEIGHT / zoom;
         let camera = Camera3D {
@@ -212,34 +210,36 @@ async fn main() {
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
         draw_plane(
-            vec3(WORLD_SIZE / 2.0, -1.0, WORLD_SIZE / 2.0),
-            vec2(WORLD_SIZE, WORLD_SIZE),
+            vec3(player.position.x, -1.0, player.position.y),
+            vec2(40000.0, 40000.0),
             None,
             Color::from_rgba(65, 125, 65, 255),
         );
-
-        // O mundo inteiro possui pedras geradas proceduralmente; desenha apenas as próximas
-        // do jogador para evitar renderizar milhares de blocos que estão fora da tela.
-        const ROCK_RENDER_DISTANCE: f32 = 3200.0;
         let render_distance_squared = ROCK_RENDER_DISTANCE * ROCK_RENDER_DISTANCE;
-        for rock in &rocks {
-            if rock.position.distance_squared(player.position) <= render_distance_squared {
-                rock.draw();
+        for rs in chunks.values() {
+            for rock in rs {
+                if rock.position.distance_squared(player.position) <= render_distance_squared {
+                    rock.draw();
+                }
             }
         }
 
         // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
         if show_grid {
             let line_color = Color::from_rgba(0, 0, 0, 190);
-            let mut x = 0.0;
-            while x <= WORLD_SIZE {
-                draw_line_3d(vec3(x, 0.5, 0.0), vec3(x, 0.5, WORLD_SIZE), line_color);
+            let min_x = (player.position.x / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
+            let max_x = min_x + ROCK_GRID * 40.0;
+            let min_y = (player.position.y / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
+            let max_y = min_y + ROCK_GRID * 40.0;
+            let mut x = min_x;
+            while x <= max_x {
+                draw_line_3d(vec3(x, 0.5, min_y), vec3(x, 0.5, max_y), line_color);
                 x += ROCK_GRID;
             }
-            let mut z = 0.0;
-            while z <= WORLD_SIZE {
-                draw_line_3d(vec3(0.0, 0.5, z), vec3(WORLD_SIZE, 0.5, z), line_color);
-                z += ROCK_GRID;
+            let mut y = min_y;
+            while y <= max_y {
+                draw_line_3d(vec3(min_x, 0.5, y), vec3(max_x, 0.5, y), line_color);
+                y += ROCK_GRID;
             }
         }
 
