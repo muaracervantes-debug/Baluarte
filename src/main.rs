@@ -203,7 +203,7 @@ async fn main() {
             position: vec3(player.position.x, camera_distance, player.position.y),
             target: vec3(player.position.x, 0.0, player.position.y),
             up: vec3(0.0, 0.0, -1.0),
-            fovy: 48.0,
+            fovy: 48.0_f32.to_radians(),
             z_near: 1.0,
             z_far: 10000.0,
             ..Default::default()
@@ -220,7 +220,7 @@ async fn main() {
         // Culling pelo retângulo visível da câmera, não por distância ao jogador.
         // Como a câmera olha verticalmente para baixo, os limites no chão são
         // derivados do FOV, da altura da câmera e da proporção da janela.
-        let half_view_height = camera_distance * (camera.fovy.to_radians() * 0.5).tan();
+        let half_view_height = camera_distance * (camera.fovy * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
         let view_left = player.position.x - half_view_width;
         let view_right = player.position.x + half_view_width;
