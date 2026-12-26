@@ -274,9 +274,9 @@ fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2
     // Raios medidos em células da grid: pequena, média e grande têm
     // escalas espaciais distintas, não apenas contagens diferentes.
     let roll = random01(seed.wrapping_add(37));
-    let size = if roll < 0.64 {
+    let size = if roll < 0.42 {
         2.5 + random01(seed.wrapping_add(41)) * 2.5
-    } else if roll < 0.91 {
+    } else if roll < 0.82 {
         6.5 + random01(seed.wrapping_add(43)) * 4.5
     } else {
         17.0 + random01(seed.wrapping_add(47)) * 10.0
@@ -308,24 +308,30 @@ fn formation_contains(
         let t = if count == 1 { 0.0 } else {
             index as f32 / (count - 1) as f32 - 0.5
         };
-        let bend = (random01(seed.wrapping_add(101 + index as u32 * 17)) - 0.5)
-            * radius * 0.42;
-        let along = t * radius * 1.15;
-        let offset = axis * along + side * (bend + (t * t - 0.12) * radius * 0.18);
-        let lobe_radius = radius * (0.34 + random01(seed.wrapping_add(103 + index as u32 * 19)) * 0.13);
+        // O eixo central faz curvas e desvios fortes, em vez de formar uma
+        // cápsula simétrica. Cada núcleo também tem escala independente.
+        let along = t * radius * (1.0 + (random01(seed.wrapping_add(97 + index as u32 * 29)) - 0.5) * 0.55);
+        let lateral = (random01(seed.wrapping_add(101 + index as u32 * 17)) - 0.5)
+            * radius * if radius >= 14.0 { 0.95 } else { 0.62 };
+        let secondary = (random01(seed.wrapping_add(107 + index as u32 * 23)) - 0.5)
+            * radius * 0.28;
+        let offset = axis * (along + secondary) + side * lateral;
+        let lobe_radius = radius * (0.22 + random01(seed.wrapping_add(103 + index as u32 * 19)) * 0.19);
         lobes[index] = (center + offset, lobe_radius);
     }
 
-    // Núcleos laterais opcionais: mais comuns nas formações médias e grandes.
-    let branch_count = if radius < 5.5 { 0 } else if radius < 14.0 { 1 } else { 3 };
+    // Braços em direções independentes, não apenas nas laterais do mesmo eixo.
+    let branch_count = if radius < 5.5 { 0 } else if radius < 14.0 { 2 } else { 4 };
     for branch in 0..branch_count {
         let index = branch % count;
         let (base, _) = lobes[index];
-        let direction = if random01(seed.wrapping_add(211 + branch as u32 * 13)) < 0.5 { -1.0 } else { 1.0 };
-        let distance = radius * (0.38 + random01(seed.wrapping_add(223 + branch as u32 * 11)) * 0.22);
-        let branch_center = base + side * direction * distance
-            + axis * (random01(seed.wrapping_add(227 + branch as u32 * 7)) - 0.5) * radius * 0.35;
-        let branch_radius = radius * (0.24 + random01(seed.wrapping_add(229 + branch as u32 * 5)) * 0.12);
+        let branch_angle = random01(seed.wrapping_add(211 + branch as u32 * 13))
+            * std::f32::consts::TAU;
+        let branch_direction = vec2(branch_angle.cos(), branch_angle.sin());
+        let distance = radius * (0.38 + random01(seed.wrapping_add(223 + branch as u32 * 11)) * 0.24);
+        let branch_center = base + branch_direction * distance
+            + side * (random01(seed.wrapping_add(227 + branch as u32 * 7)) - 0.5) * radius * 0.22;
+        let branch_radius = radius * (0.19 + random01(seed.wrapping_add(229 + branch as u32 * 5)) * 0.13);
         lobes[count + branch] = (branch_center, branch_radius);
     }
 
@@ -396,6 +402,9 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
             let cx = tx + ox;
             let cy = ty + oy;
             let (center, radius, angle, aspect, seed) = formation_candidate(cx, cy, settings);
+            // Pequenos grupos são deliberadamente menos frequentes para
+            // evitar que o terreno fique coberto por pontos isolados.
+            if radius < 5.5 && random01(seed.wrapping_add(307)) > 0.42 { continue; }
             if !formation_is_kept(cx, cy, radius, seed, settings) { continue; }
 
             if formation_contains(
