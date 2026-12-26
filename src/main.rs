@@ -326,20 +326,38 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
             let dy = py - center.y;
             let cosine = angle.cos();
             let sine = angle.sin();
-            let rx = (dx * cosine + dy * sine) / aspect;
-            let ry = -dx * sine + dy * cosine;
-            let theta = ry.atan2(rx);
-            let edge_noise = value_noise(
-                gx as f32 * settings.detail.max(0.01) + seed as f32 * 0.000013,
-                gy as f32 * settings.detail.max(0.01) - seed as f32 * 0.000017,
+            let local_x = dx * cosine + dy * sine;
+            let local_y = -dx * sine + dy * cosine;
+
+            // Distorce o espaço antes de avaliar a forma, quebrando o contorno
+            // circular em saliências, reentrâncias e extensões assimétricas.
+            let warp_scale = 0.22 + settings.detail.max(0.01) * 0.55;
+            let warp_x = (value_noise(
+                local_x * warp_scale + seed as f32 * 0.000013,
+                local_y * warp_scale + 31.7,
+            ) - 0.5) * radius * 1.25;
+            let warp_y = (value_noise(
+                local_x * warp_scale - 17.3,
+                local_y * warp_scale + seed as f32 * 0.000019,
+            ) - 0.5) * radius * 1.25;
+            let warped_x = local_x + warp_x;
+            let warped_y = local_y + warp_y;
+
+            let ellipse_distance = ((warped_x / aspect).powi(2) + warped_y.powi(2)).sqrt();
+            let shape_noise = value_noise(
+                warped_x * 0.42 + seed as f32 * 0.00011,
+                warped_y * 0.42 - seed as f32 * 0.00007,
             );
-            let lobes = 0.88 + 0.12 * value_noise(
-                theta * 1.7 + seed as f32 * 0.0001,
-                theta * 0.9 - seed as f32 * 0.00007,
+            let broad_variation = value_noise(
+                warped_x * 0.16 + seed as f32 * 0.00017,
+                warped_y * 0.16 + 23.1,
             );
-            let boundary = radius * (lobes + (edge_noise - 0.5) * 0.22);
-            let normalized = (rx * rx + ry * ry).sqrt();
-            if normalized <= boundary && edge_noise >= (1.0 - settings.island_threshold).clamp(0.0, 0.95) {
+            let boundary = radius * (
+                0.78
+                + (shape_noise - 0.5) * 0.95
+                + (broad_variation - 0.5) * 0.55
+            );
+            if ellipse_distance <= boundary {
                 return true;
             }
         }
