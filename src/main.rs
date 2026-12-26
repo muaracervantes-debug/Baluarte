@@ -2,23 +2,24 @@ use macroquad::prelude::*;
 
 const PLAYER_SPEED: f32 = 220.0;
 const PLAYER_SIZE: f32 = 24.0;
+const PLAYER_HEIGHT: f32 = 18.0;
 const WORLD_SIZE: f32 = 4000.0;
-const MIN_ZOOM: f32 = 0.5;
-const MAX_ZOOM: f32 = 2.5;
-const ZOOM_SMOOTHING: f32 = 8.0;
+const MIN_ZOOM: f32 = 0.55;
+const MAX_ZOOM: f32 = 2.2;
+const ZOOM_SMOOTHING: f32 = 7.0;
 const ROCK_GRID: f32 = 230.0;
+const CAMERA_HEIGHT: f32 = 1050.0;
 
 struct Player {
     position: Vec2,
 }
 
-#[derive(Clone, Copy)]
 struct Rock {
-    rect: Rect,
+    position: Vec2,
+    width: f32,
+    depth: f32,
     height: f32,
-    top: Color,
-    left: Color,
-    right: Color,
+    color: Color,
 }
 
 fn hash(mut n: u32) -> u32 {
@@ -45,19 +46,19 @@ fn generate_rocks() -> Vec<Rock> {
             }
 
             let width = 65.0 + random01(seed.wrapping_add(1)) * 105.0;
-            let depth = 55.0 + random01(seed.wrapping_add(2)) * 90.0;
-            let height = 28.0 + random01(seed.wrapping_add(3)) * 78.0;
-            let jitter_x = 25.0 + random01(seed.wrapping_add(4)) * (ROCK_GRID - width - 35.0).max(0.0);
-            let jitter_y = 25.0 + random01(seed.wrapping_add(5)) * (ROCK_GRID - depth - 35.0).max(0.0);
-            let shade = 0.82 + random01(seed.wrapping_add(6)) * 0.22;
-            let gray = (92.0 * shade).min(125.0) as u8;
+            let depth = 65.0 + random01(seed.wrapping_add(2)) * 105.0;
+            let height = 55.0 + random01(seed.wrapping_add(3)) * 115.0;
+            let jitter_x = 20.0 + random01(seed.wrapping_add(4)) * (ROCK_GRID - width - 30.0).max(0.0);
+            let jitter_z = 20.0 + random01(seed.wrapping_add(5)) * (ROCK_GRID - depth - 30.0).max(0.0);
+            let shade = (78.0 + random01(seed.wrapping_add(6)) * 35.0) as u8;
 
             rocks.push(Rock {
-                rect: Rect::new(gx as f32 * ROCK_GRID + jitter_x, gy as f32 * ROCK_GRID + jitter_y, width, depth),
+                position: vec2(gx as f32 * ROCK_GRID + jitter_x + width / 2.0,
+                               gy as f32 * ROCK_GRID + jitter_z + depth / 2.0),
+                width,
+                depth,
                 height,
-                top: Color::from_rgba(gray.saturating_add(18), gray.saturating_add(18), gray.saturating_add(20), 255),
-                left: Color::from_rgba(gray.saturating_sub(18), gray.saturating_sub(18), gray.saturating_sub(16), 255),
-                right: Color::from_rgba(gray.saturating_sub(32), gray.saturating_sub(32), gray.saturating_sub(29), 255),
+                color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
             });
         }
     }
@@ -66,33 +67,26 @@ fn generate_rocks() -> Vec<Rock> {
 
 impl Rock {
     fn draw(&self) {
-        // A face superior e as duas faces laterais criam volume 3D em perspectiva obliqua.
-        let r = self.rect;
-        let h = self.height;
-        let a = vec2(r.x, r.y - h);
-        let b = vec2(r.x + r.w, r.y - h);
-        let c = vec2(r.x + r.w, r.y + r.h - h);
-        let d = vec2(r.x, r.y + r.h - h);
-        let e = vec2(r.x, r.y + r.h);
-        let f = vec2(r.x + r.w, r.y + r.h);
-        draw_triangle(a, d, e, self.left);
-        draw_triangle(a, e, vec2(r.x, r.y), self.left);
-        draw_triangle(d, c, f, self.right);
-        draw_triangle(d, f, e, self.right);
-        draw_triangle(a, b, c, self.top);
-        draw_triangle(a, c, d, self.top);
-        draw_line(a.x, a.y, b.x, b.y, 2.0, Color::from_rgba(35, 35, 38, 170));
-        draw_line(b.x, b.y, c.x, c.y, 2.0, Color::from_rgba(35, 35, 38, 170));
-        draw_line(c.x, c.y, d.x, d.y, 2.0, Color::from_rgba(35, 35, 38, 170));
-        draw_line(d.x, d.y, a.x, a.y, 2.0, Color::from_rgba(35, 35, 38, 170));
+        // Cubo/prisma real do pipeline 3D do Macroquad, com profundidade e faces iluminadas.
+        draw_cube(
+            vec3(self.position.x, self.height / 2.0, self.position.y),
+            vec3(self.width, self.height, self.depth),
+            None,
+            self.color,
+        );
+        draw_cube_wires(
+            vec3(self.position.x, self.height / 2.0, self.position.y),
+            vec3(self.width, self.height, self.depth),
+            BLACK,
+        );
     }
 
     fn blocks(&self, position: Vec2) -> bool {
-        let player_half = PLAYER_SIZE * 0.5;
-        position.x + player_half > self.rect.x
-            && position.x - player_half < self.rect.x + self.rect.w
-            && position.y + player_half > self.rect.y
-            && position.y - player_half < self.rect.y + self.rect.h
+        let half = PLAYER_SIZE * 0.5;
+        position.x + half > self.position.x - self.width * 0.5
+            && position.x - half < self.position.x + self.width * 0.5
+            && position.y + half > self.position.y - self.depth * 0.5
+            && position.y - half < self.position.y + self.depth * 0.5
     }
 }
 
@@ -126,12 +120,13 @@ impl Player {
     }
 
     fn draw(&self) {
-        draw_rectangle(self.position.x - PLAYER_SIZE / 2.0, self.position.y - PLAYER_SIZE / 2.0, PLAYER_SIZE, PLAYER_SIZE, WHITE);
+        draw_cube(
+            vec3(self.position.x, PLAYER_HEIGHT / 2.0, self.position.y),
+            vec3(PLAYER_SIZE, PLAYER_HEIGHT, PLAYER_SIZE),
+            None,
+            WHITE,
+        );
     }
-}
-
-fn draw_ground() {
-    draw_rectangle(0.0, 0.0, WORLD_SIZE, WORLD_SIZE, Color::from_rgba(65, 125, 65, 255));
 }
 
 fn window_conf() -> Conf {
@@ -159,36 +154,45 @@ async fn main() {
 
         let (_, wheel_y) = mouse_wheel();
         if wheel_y != 0.0 {
-            target_zoom = (target_zoom * 1.12_f32.powf(wheel_y)).clamp(MIN_ZOOM, MAX_ZOOM);
+            target_zoom = (target_zoom * 1.10_f32.powf(wheel_y)).clamp(MIN_ZOOM, MAX_ZOOM);
         }
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
 
         if !paused { player.update(delta, &rocks); }
 
-        let camera = Camera2D {
-            target: player.position,
-            zoom: vec2(2.0 * zoom / screen_width(), -2.0 * zoom / screen_height()),
-            offset: vec2(0.0, 0.0),
+        let camera_distance = CAMERA_HEIGHT / zoom;
+        let camera = Camera3D {
+            position: vec3(
+                player.position.x,
+                camera_distance,
+                player.position.y + camera_distance * 0.62,
+            ),
+            target: vec3(player.position.x, 0.0, player.position.y),
+            up: vec3(0.0, 1.0, 0.0),
+            fovy: 48.0,
+            near: 1.0,
+            far: 10000.0,
             ..Default::default()
         };
+
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
-        draw_ground();
+
+        draw_plane(
+            vec3(WORLD_SIZE / 2.0, -1.0, WORLD_SIZE / 2.0),
+            vec2(WORLD_SIZE, WORLD_SIZE),
+            None,
+            Color::from_rgba(65, 125, 65, 255),
+        );
 
         for rock in &rocks { rock.draw(); }
         player.draw();
 
-        if paused {
-            draw_rectangle(
-                player.position.x - screen_width() / (2.0 * zoom),
-                player.position.y - screen_height() / (2.0 * zoom),
-                screen_width() / zoom,
-                screen_height() / zoom,
-                Color::from_rgba(0, 0, 0, 110),
-            );
-        }
         set_default_camera();
+        if paused {
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::from_rgba(0, 0, 0, 110));
+        }
         next_frame().await;
     }
 }
