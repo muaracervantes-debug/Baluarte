@@ -42,9 +42,9 @@ fn generate_rocks() -> Vec<Rock> {
             let seed = gx.wrapping_mul(73856093) ^ gy.wrapping_mul(19349663) ^ 0xBADA55;
             if random01(seed) > 0.58 { continue; }
 
-            let max_size = ROCK_GRID * 0.80;
-            let width = 75.0 + random01(seed.wrapping_add(1)) * (max_size - 75.0);
-            let depth = 75.0 + random01(seed.wrapping_add(2)) * (max_size - 75.0);
+            // Cada bloco ocupa exatamente uma célula da grid.
+            let width = ROCK_GRID;
+            let depth = ROCK_GRID;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
 
             rocks.push(Rock {
