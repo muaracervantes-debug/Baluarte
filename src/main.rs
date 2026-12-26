@@ -286,6 +286,78 @@ fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2
     (center, size, angle, aspect, seed)
 }
 
+
+fn formation_contains(
+    point: Vec2,
+    center: Vec2,
+    radius: f32,
+    angle: f32,
+    aspect: f32,
+    seed: u32,
+    settings: &GenerationSettings,
+) -> bool {
+    // Cada formação é uma união de núcleos irregulares. Núcleos alinhados
+    // em trajetórias curvas criam massas alongadas; ramificações acrescentam
+    // braços e recortes sem voltar ao contorno radial/circular.
+    let count = if radius < 5.5 { 2 } else if radius < 14.0 { 4 } else { 8 };
+    let axis = vec2(angle.cos(), angle.sin());
+    let side = vec2(-axis.y, axis.x);
+    let mut lobes = [(Vec2::ZERO, 0.0_f32); 12];
+
+    for index in 0..count {
+        let t = if count == 1 { 0.0 } else {
+            index as f32 / (count - 1) as f32 - 0.5
+        };
+        let bend = (random01(seed.wrapping_add(101 + index as u32 * 17)) - 0.5)
+            * radius * 0.42;
+        let along = t * radius * 1.15;
+        let offset = axis * along + side * (bend + (t * t - 0.12) * radius * 0.18);
+        let lobe_radius = radius * (0.34 + random01(seed.wrapping_add(103 + index as u32 * 19)) * 0.13);
+        lobes[index] = (center + offset, lobe_radius);
+    }
+
+    // Núcleos laterais opcionais: mais comuns nas formações médias e grandes.
+    let branch_count = if radius < 5.5 { 0 } else if radius < 14.0 { 1 } else { 3 };
+    for branch in 0..branch_count {
+        let index = branch % count;
+        let (base, _) = lobes[index];
+        let direction = if random01(seed.wrapping_add(211 + branch as u32 * 13)) < 0.5 { -1.0 } else { 1.0 };
+        let distance = radius * (0.38 + random01(seed.wrapping_add(223 + branch as u32 * 11)) * 0.22);
+        let branch_center = base + side * direction * distance
+            + axis * (random01(seed.wrapping_add(227 + branch as u32 * 7)) - 0.5) * radius * 0.35;
+        let branch_radius = radius * (0.24 + random01(seed.wrapping_add(229 + branch as u32 * 5)) * 0.12);
+        lobes[count + branch] = (branch_center, branch_radius);
+    }
+
+    let local = point - center;
+    let rotated = vec2(
+        local.x * angle.cos() + local.y * angle.sin(),
+        -local.x * angle.sin() + local.y * angle.cos(),
+    );
+    let warped = vec2(
+        rotated.x + (value_noise(rotated.x * 0.24 + seed as f32 * 0.00013, rotated.y * 0.24) - 0.5) * radius * 0.16,
+        rotated.y + (value_noise(rotated.x * 0.24, rotated.y * 0.24 + seed as f32 * 0.00017) - 0.5) * radius * 0.16,
+    );
+    let point = center + vec2(
+        warped.x * angle.cos() - warped.y * angle.sin(),
+        warped.x * angle.sin() + warped.y * angle.cos(),
+    );
+
+    for (lobe_center, lobe_radius) in lobes.iter().take(count + branch_count) {
+        let dx = (point.x - lobe_center.x) / aspect;
+        let dy = point.y - lobe_center.y;
+        let edge = value_noise(
+            point.x * settings.detail.max(0.01) * 1.8 + seed as f32 * 0.00019,
+            point.y * settings.detail.max(0.01) * 1.8 - seed as f32 * 0.00023,
+        );
+        let irregular_radius = *lobe_radius * (0.82 + edge * 0.36);
+        if dx * dx + dy * dy <= irregular_radius * irregular_radius {
+            return true;
+        }
+    }
+    false
+}
+
 // Impede que formações grandes se encostem. A prioridade baseada no hash
 // torna o resultado estável independentemente da ordem de geração dos chunks.
 fn formation_is_kept(tx: i32, ty: i32, radius: f32, seed: u32, settings: &GenerationSettings) -> bool {
@@ -326,42 +398,15 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
             let (center, radius, angle, aspect, seed) = formation_candidate(cx, cy, settings);
             if !formation_is_kept(cx, cy, radius, seed, settings) { continue; }
 
-            let dx = px - center.x;
-            let dy = py - center.y;
-            let cosine = angle.cos();
-            let sine = angle.sin();
-            let local_x = dx * cosine + dy * sine;
-            let local_y = -dx * sine + dy * cosine;
-
-            // Distorce o espaço antes de avaliar a forma, quebrando o contorno
-            // circular em saliências, reentrâncias e extensões assimétricas.
-            let warp_scale = 0.22 + settings.detail.max(0.01) * 0.55;
-            let warp_x = (value_noise(
-                local_x * warp_scale + seed as f32 * 0.000013,
-                local_y * warp_scale + 31.7,
-            ) - 0.5) * radius * 1.25;
-            let warp_y = (value_noise(
-                local_x * warp_scale - 17.3,
-                local_y * warp_scale + seed as f32 * 0.000019,
-            ) - 0.5) * radius * 1.25;
-            let warped_x = local_x + warp_x;
-            let warped_y = local_y + warp_y;
-
-            let ellipse_distance = ((warped_x / aspect).powi(2) + warped_y.powi(2)).sqrt();
-            let shape_noise = value_noise(
-                warped_x * 0.42 + seed as f32 * 0.00011,
-                warped_y * 0.42 - seed as f32 * 0.00007,
-            );
-            let broad_variation = value_noise(
-                warped_x * 0.16 + seed as f32 * 0.00017,
-                warped_y * 0.16 + 23.1,
-            );
-            let boundary = radius * (
-                0.78
-                + (shape_noise - 0.5) * 0.95
-                + (broad_variation - 0.5) * 0.55
-            );
-            if ellipse_distance <= boundary {
+            if formation_contains(
+                vec2(px, py),
+                center,
+                radius,
+                angle,
+                aspect,
+                seed,
+                settings,
+            ) {
                 return true;
             }
         }
