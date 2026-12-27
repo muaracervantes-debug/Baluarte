@@ -25,6 +25,12 @@ struct GenerationSettings {
     small_group_frequency: f32,
     irregularity: f32,
     regional_concentration: f32,
+    warp_amount: f32,
+    region_scale: f32,
+    broad_weight: f32,
+    medium_weight: f32,
+    detail_weight: f32,
+    cellular_neighbors: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +76,9 @@ impl Default for GenerationSettings {
             small_group_frequency: 0.35,
             irregularity: 1.0,
             regional_concentration: 0.34,
+            warp_amount: 5.0, region_scale: 0.0024,
+            broad_weight: 0.62, medium_weight: 0.25, detail_weight: 0.13,
+            cellular_neighbors: 5.0,
         }
     }
 }
@@ -94,6 +103,12 @@ fn load_generation_settings() -> GenerationSettings {
             small_group_frequency: values.get(10).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.35),
             irregularity: values.get(11).copied().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)).unwrap_or(1.0),
             regional_concentration: values.get(12).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.34),
+            warp_amount: values.get(13).copied().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).unwrap_or(5.0),
+            region_scale: values.get(14).copied().filter(|v| v.is_finite() && (0.0001..=0.05).contains(v)).unwrap_or(0.0024),
+            broad_weight: values.get(15).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.62),
+            medium_weight: values.get(16).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.25),
+            detail_weight: values.get(17).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.13),
+            cellular_neighbors: values.get(18).copied().filter(|v| v.is_finite() && (1.0..=8.0).contains(v)).unwrap_or(5.0),
         }
     } else {
         GenerationSettings::default()
@@ -102,11 +117,12 @@ fn load_generation_settings() -> GenerationSettings {
 
 fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std::io::Result<()> {
     std::fs::write("generation_settings.cfg", format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         settings.broad, settings.detail, settings.island_threshold, settings.rock_height,
         camera.move_speed, camera.min_zoom, camera.max_zoom, camera.zoom_step,
         settings.mountain_size, settings.mountain_spacing, settings.small_group_frequency,
-        settings.irregularity, settings.regional_concentration))
+        settings.irregularity, settings.regional_concentration, settings.warp_amount, settings.region_scale,
+        settings.broad_weight, settings.medium_weight, settings.detail_weight, settings.cellular_neighbors))
 }
 const CAMERA_HEIGHT: f32 = 2048.0;
 
@@ -282,7 +298,7 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let y = gy as f32;
 
     // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
-    let warp_amount = 5.0 * settings.irregularity;
+    let warp_amount = settings.warp_amount * settings.irregularity;
     let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
     let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
     let wx = x + warp_x;
@@ -297,7 +313,7 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     // Campo independente de concentração regional, em escala bem maior
     // que as formações. Ele cria zonas abertas e zonas com mais rocha,
     // sem impor espaçamento regular entre montanhas.
-    let region_scale = 0.0024 / settings.mountain_spacing;
+    let region_scale = settings.region_scale / settings.mountain_spacing;
     let concentration = value_noise(
         x * region_scale + 137.4,
         y * region_scale - 83.2,
@@ -312,10 +328,10 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
 
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
-    let detail_weight = 0.13 * settings.irregularity;
-    let broad_weight = 0.62 - (detail_weight - 0.13) * 0.5;
-    let medium_weight = 1.0 - broad_weight - detail_weight;
-    let terrain = broad * broad_weight + medium * medium_weight + detail * detail_weight;
+    let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
+    let terrain = broad * (settings.broad_weight / weight_sum)
+        + medium * (settings.medium_weight / weight_sum)
+        + detail * (settings.detail_weight / weight_sum);
     terrain >= regional_threshold
 }
 
@@ -340,7 +356,7 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
 
     // Regra de maioria suaviza o campo em escala de uma célula.
     // Em empate, preserva o estado original para evitar expansão excessiva.
-    let required_neighbors = 5.0 + settings.small_group_frequency * 2.0;
+    let required_neighbors = settings.cellular_neighbors + settings.small_group_frequency * 2.0;
     (neighbors as f32) >= required_neighbors ||
         ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings))
 }
@@ -423,7 +439,7 @@ fn draw_dev_menu(fields: &mut [String; 13], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 30.0, 19.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused = if i == 0 { 0 } else { 9 };
+            *focused = if i == 0 { 0 } else { 19 };
         }
     }
 
@@ -435,19 +451,19 @@ fn draw_dev_menu(fields: &mut [String; 13], focused: &mut usize, page: &mut usiz
         draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 74.0, 15.0, LIGHTGRAY);
         let labels = ["Broad", "Detail", "Island Threshold", "Rock Height",
             "Tamanho das montanhas", "Distancia entre montanhas", "Quantidade de grupos pequenos",
-            "Irregularidade dos contornos", "Concentracao regional"];
-        let descriptions = ["Escala principal das estruturas rochosas.",
-            "Escala dos detalhes e variacoes locais.", "Limiar base para a presenca de rochas (0 a 1).",
-            "Altura vertical das pedras.", "Escala geral das massas; maior valor gera montanhas maiores.",
-            "Escala das regioes; maior valor tende a separar as concentracoes.",
-            "Frequencia de pequenos agrupamentos; maior valor reduz grupos pequenos.",
-            "Intensidade das deformacoes e recortes das bordas.",
-            "Forca da diferenca entre regioes abertas e concentradas."];
-        for i in 0..9 {
-            let y = 105.0 + i as f32 * 55.0;
-            let rect = Rect::new(input_x, y - 13.0, input_w, 39.0);
-            draw_text(labels[i], content_x, y + 2.0, 18.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 19.0, 12.0, GRAY);
+            "Irregularidade dos contornos", "Intensidade regional", "Warp amount", "Region scale",
+            "Peso Broad", "Peso Medium", "Peso Detail", "Autômato celular: vizinhos"];
+        let descriptions = ["Escala principal.", "Escala dos detalhes.", "Limiar base (0 a 1).", "Altura das pedras.",
+            "Escala geral das massas.", "Escala das regioes de concentracao.", "Frequencia de pequenos grupos.",
+            "Multiplicador de irregularidade.", "Forca da variacao regional do limiar.",
+            "Amplitude da distorcao espacial.", "Escala do campo de concentracao.",
+            "Peso da escala ampla (normalizado).", "Peso da escala media (normalizado).",
+            "Peso dos detalhes (normalizado).", "Quantidade minima de vizinhos rochosos na regra 3x3."];
+        for i in 0..15 {
+            let y = 100.0 + i as f32 * 35.0;
+            let rect = Rect::new(input_x, y - 12.0, input_w, 30.0);
+            draw_text(labels[i], content_x, y + 1.0, 16.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 14.0, 10.0, GRAY);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
                 if *focused == i { Color::from_rgba(55, 76, 101, 255) }
@@ -455,7 +471,7 @@ fn draw_dev_menu(fields: &mut [String; 13], focused: &mut usize, page: &mut usiz
                 else { Color::from_rgba(39, 44, 54, 255) });
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == i { SKYBLUE } else { GRAY });
-            draw_text(&fields[i], rect.x + 10.0, rect.y + 26.0, 19.0, WHITE);
+            draw_text(&fields[i], rect.x + 10.0, rect.y + 21.0, 17.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = i; }
         }
     } else {
@@ -465,7 +481,7 @@ fn draw_dev_menu(fields: &mut [String; 13], focused: &mut usize, page: &mut usiz
         let descriptions = ["Velocidade de deslocamento da camera.", "Menor nivel de zoom permitido.",
             "Maior nivel de zoom permitido.", "Variacao do zoom a cada passo do scroll."];
         for i in 0..4 {
-            let index = 9 + i;
+            let index = 19 + i;
             let y = 145.0 + i as f32 * 105.0;
             draw_text(labels[i], content_x, y + 8.0, 21.0, WHITE);
             draw_text(descriptions[i], content_x, y + 32.0, 15.0, GRAY);
@@ -521,7 +537,10 @@ async fn main() {
         camera_settings.max_zoom.to_string(), camera_settings.zoom_step.to_string(),
         settings.mountain_size.to_string(), settings.mountain_spacing.to_string(),
         settings.small_group_frequency.to_string(), settings.irregularity.to_string(),
-        settings.regional_concentration.to_string(),
+        settings.regional_concentration.to_string(), settings.warp_amount.to_string(),
+        settings.region_scale.to_string(), settings.broad_weight.to_string(),
+        settings.medium_weight.to_string(), settings.detail_weight.to_string(),
+        settings.cellular_neighbors.to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -618,12 +637,15 @@ async fn main() {
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
-                        let parsed: Option<[f32; 9]> = (|| Some([
+                        let parsed: Option<[f32; 16]> = (|| Some([
                             draft_fields[0].parse().ok()?, draft_fields[1].parse().ok()?,
                             draft_fields[2].parse().ok()?, draft_fields[3].parse().ok()?,
                             draft_fields[8].parse().ok()?, draft_fields[9].parse().ok()?,
                             draft_fields[10].parse().ok()?, draft_fields[11].parse().ok()?,
-                            draft_fields[12].parse().ok()?,
+                            draft_fields[12].parse().ok()?, draft_fields[13].parse().ok()?,
+                            draft_fields[14].parse().ok()?, draft_fields[15].parse().ok()?,
+                            draft_fields[16].parse().ok()?, draft_fields[17].parse().ok()?,
+                            draft_fields[18].parse().ok()?,
                         ]))();
                         if let Some(v) = parsed {
                             let valid = v.iter().all(|x| x.is_finite())
@@ -631,12 +653,18 @@ async fn main() {
                                 && v[3] > 0.0 && v[3] <= 10000.0
                                 && (0.5..=2.5).contains(&v[4]) && (0.5..=3.0).contains(&v[5])
                                 && (0.0..=1.0).contains(&v[6]) && (0.0..=2.0).contains(&v[7])
-                                && (0.0..=1.0).contains(&v[8]);
+                                && (0.0..=1.0).contains(&v[8])
+                                && (0.0..=30.0).contains(&v[9]) && (0.0001..=0.05).contains(&v[10])
+                                && (0.0..=1.0).contains(&v[11]) && (0.0..=1.0).contains(&v[12])
+                                && (0.0..=1.0).contains(&v[13]) && (1.0..=8.0).contains(&v[14])
+                                && v[11] + v[12] + v[13] > 0.0;
                             if valid {
                                 let updated = GenerationSettings {
                                     broad:v[0], detail:v[1], island_threshold:v[2], rock_height:v[3],
                                     mountain_size:v[4], mountain_spacing:v[5], small_group_frequency:v[6],
                                     irregularity:v[7], regional_concentration:v[8],
+                                    warp_amount:v[9], region_scale:v[10], broad_weight:v[11],
+                                    medium_weight:v[12], detail_weight:v[13], cellular_neighbors:v[14],
                                 };
                                 match save_settings(&updated, &camera_settings) {
                                     Ok(()) => {
@@ -687,6 +715,12 @@ async fn main() {
                                 draft_fields[10] = settings.small_group_frequency.to_string();
                                 draft_fields[11] = settings.irregularity.to_string();
                                 draft_fields[12] = settings.regional_concentration.to_string();
+                                draft_fields[13] = settings.warp_amount.to_string();
+                                draft_fields[14] = settings.region_scale.to_string();
+                                draft_fields[15] = settings.broad_weight.to_string();
+                                draft_fields[16] = settings.medium_weight.to_string();
+                                draft_fields[17] = settings.detail_weight.to_string();
+                                draft_fields[18] = settings.cellular_neighbors.to_string();
                                 chunks.clear();
                                 update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
