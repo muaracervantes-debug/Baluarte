@@ -364,68 +364,171 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
 }
 
 
-const WATER_REGION_CELLS: i32 = 96;
+const WATER_REGION_CELLS: i32 = 128;
 
-// Cada região pode conter um lago. A posição e o tamanho dependem apenas
-// das coordenadas da região, mantendo o resultado estável no mundo infinito.
+#[derive(Clone, Copy)]
+struct RiverRoute {
+    start: Vec2,
+    end: Vec2,
+    direction: Vec2,
+    length: f32,
+    phase: f32,
+    meander: f32,
+    width_start: f32,
+    width_end: f32,
+    seed: u32,
+}
+
+fn water_region_seed(rx: i32, ry: i32) -> u32 {
+    (rx as u32).wrapping_mul(0x9E3779B9)
+        ^ (ry as u32).wrapping_mul(0x85EBCA6B)
+        ^ 0x51A7E123
+}
+
+// Lagos são elementos independentes: cada região decide deterministicamente
+// se terá um lago, sua posição e suas dimensões.
 fn lake_for_region(rx: i32, ry: i32) -> Option<(Vec2, f32, f32)> {
-    let seed = (rx as u32).wrapping_mul(0x9E3779B9)
-        ^ (ry as u32).wrapping_mul(0x85EBCA6B) ^ 0x51A7E123;
-    if random01(seed) > 0.42 { return None; }
+    let seed = water_region_seed(rx, ry);
+    if random01(seed) > 0.24 {
+        return None;
+    }
 
-    let x = rx as f32 * WATER_REGION_CELLS as f32 + 12.0
-        + random01(seed.wrapping_add(11)) * 72.0;
-    let y = ry as f32 * WATER_REGION_CELLS as f32 + 12.0
-        + random01(seed.wrapping_add(23)) * 72.0;
-    let radius_x = 4.0 + random01(seed.wrapping_add(37)) * 6.0;
-    let radius_y = 3.5 + random01(seed.wrapping_add(53)) * 5.5;
-    Some((vec2(x, y), radius_x, radius_y))
+    let region_origin = vec2(
+        rx as f32 * WATER_REGION_CELLS as f32,
+        ry as f32 * WATER_REGION_CELLS as f32,
+    );
+    let center = region_origin + vec2(
+        18.0 + random01(seed.wrapping_add(11)) * 92.0,
+        18.0 + random01(seed.wrapping_add(23)) * 92.0,
+    );
+    let radius_x = 4.0 + random01(seed.wrapping_add(37)) * 9.0;
+    let radius_y = 4.0 + random01(seed.wrapping_add(53)) * 8.0;
+    Some((center, radius_x, radius_y))
 }
 
 fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32) -> bool {
     let dx = (gx as f32 + 0.5 - center.x) / radius_x;
     let dy = (gy as f32 + 0.5 - center.y) / radius_y;
     let distance = (dx * dx + dy * dy).sqrt();
-    let variation = value_noise(
-        gx as f32 * 0.19 + center.x * 0.13,
-        gy as f32 * 0.19 - center.y * 0.11,
+
+    // Duas escalas de ruído produzem margens irregulares sem fragmentar o lago.
+    let broad_edge = value_noise(
+        gx as f32 * 0.075 + center.x * 0.031,
+        gy as f32 * 0.075 - center.y * 0.027,
     );
-    distance <= 0.82 + variation * 0.36
+    let detail_edge = value_noise(
+        gx as f32 * 0.21 - center.x * 0.063,
+        gy as f32 * 0.21 + center.y * 0.051,
+    );
+    let edge = 1.0 + (broad_edge - 0.5) * 0.30 + (detail_edge - 0.5) * 0.12;
+    distance <= edge
 }
 
 fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let length_squared = ab.length_squared();
-    if length_squared <= 0.0001 { return point.distance_squared(a); }
+    if length_squared <= 0.0001 {
+        return point.distance_squared(a);
+    }
     let t = ((point - a).dot(ab) / length_squared).clamp(0.0, 1.0);
     point.distance_squared(a + ab * t)
 }
 
-// Liga lagos de regiões vizinhas com um arco quadrático. A largura cresce
-// suavemente ao longo do percurso e varia ligeiramente de trecho para trecho.
-fn river_contains(
-    gx: i32, gy: i32, start: Vec2, end: Vec2, seed: u32,
-) -> bool {
-    let delta = end - start;
-    let length = delta.length();
-    if length < 1.0 { return false; }
-    let perpendicular = vec2(-delta.y, delta.x) / length;
-    let bend = (random01(seed.wrapping_add(71)) - 0.5) * length * 0.42;
-    let control = (start + end) * 0.5 + perpendicular * bend;
+// Cada região pode gerar uma nascente ou fazer um lago alimentar um rio.
+// O destino procura um lago adiante; quando não encontra, o curso termina
+// em um exutório independente. Tudo depende apenas das coordenadas da região.
+fn river_for_region(rx: i32, ry: i32) -> Option<RiverRoute> {
+    let seed = water_region_seed(rx, ry).wrapping_add(0x6D2B79F5);
+    if random01(seed) > 0.19 {
+        return None;
+    }
+
+    let region_origin = vec2(
+        rx as f32 * WATER_REGION_CELLS as f32,
+        ry as f32 * WATER_REGION_CELLS as f32,
+    );
+    let source_lake = lake_for_region(rx, ry);
+    let starts_in_lake = source_lake.is_some() && random01(seed.wrapping_add(3)) > 0.30;
+    let start = if starts_in_lake {
+        source_lake.unwrap().0
+    } else {
+        region_origin + vec2(
+            16.0 + random01(seed.wrapping_add(5)) * 96.0,
+            16.0 + random01(seed.wrapping_add(7)) * 96.0,
+        )
+    };
+
+    let angle = random01(seed.wrapping_add(13)) * std::f32::consts::TAU;
+    let direction = vec2(angle.cos(), angle.sin());
+    let mut end = start + direction * (105.0 + random01(seed.wrapping_add(17)) * 135.0);
+    let mut ends_in_lake = false;
+
+    // Procura lagos na direção do fluxo. O primeiro encontrado vira destino.
+    for distance in 1..=3 {
+        let target_rx = rx + (direction.x * distance as f32).round() as i32;
+        let target_ry = ry + (direction.y * distance as f32).round() as i32;
+        if let Some((center, _, _)) = lake_for_region(target_rx, target_ry) {
+            if center.distance_squared(start) > 18.0 * 18.0 {
+                end = center;
+                ends_in_lake = true;
+                break;
+            }
+        }
+    }
+
+    let length = (end - start).length().max(1.0);
+    Some(RiverRoute {
+        start,
+        end,
+        direction: (end - start) / length,
+        length,
+        phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
+        meander: 5.0 + random01(seed.wrapping_add(31)) * 13.0,
+        width_start: if starts_in_lake { 1.8 } else { 0.8 },
+        width_end: if ends_in_lake { 2.4 } else { 1.2 },
+        seed,
+    })
+}
+
+fn river_point(route: RiverRoute, t: f32) -> Vec2 {
+    let t = t.clamp(0.0, 1.0);
+    let base = route.start + (route.end - route.start) * t;
+    let perpendicular = vec2(-route.direction.y, route.direction.x);
+    let envelope = (t * std::f32::consts::PI).sin();
+    let broad_curve = (t * std::f32::consts::TAU + route.phase).sin();
+    let small_curve = (t * std::f32::consts::TAU * 2.7 + route.phase * 1.7).sin();
+    base + perpendicular * envelope * (
+        broad_curve * route.meander + small_curve * route.meander * 0.22
+    )
+}
+
+fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
-    let mut previous = start;
-    for step in 1..=16 {
-        let t = step as f32 / 16.0;
-        let inverse = 1.0 - t;
-        let current = start * (inverse * inverse)
-            + control * (2.0 * inverse * t) + end * (t * t);
-        let width = 1.15 + t * 0.9
-            + (random01(seed.wrapping_add(step as u32 * 13)) - 0.5) * 0.45;
+    let perpendicular = vec2(-route.direction.y, route.direction.x);
+    let amplitude = route.meander * 1.22 + 4.0;
+
+    // Rejeita rapidamente células fora da caixa do rio antes de medir a curva.
+    let min_x = route.start.x.min(route.end.x) - amplitude - 3.0;
+    let max_x = route.start.x.max(route.end.x) + amplitude + 3.0;
+    let min_y = route.start.y.min(route.end.y) - amplitude - 3.0;
+    let max_y = route.start.y.max(route.end.y) + amplitude + 3.0;
+    if point.x < min_x || point.x > max_x || point.y < min_y || point.y > max_y {
+        return false;
+    }
+
+    let mut previous = route.start;
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let current = river_point(route, t);
+        let width = route.width_start
+            + (route.width_end - route.width_start) * t
+            + (random01(route.seed.wrapping_add(step * 19)) - 0.5) * 0.30;
         if segment_distance_squared(point, previous, current) <= width * width {
             return true;
         }
         previous = current;
     }
+    let _ = perpendicular;
     false
 }
 
@@ -433,7 +536,7 @@ fn is_water_shape_cell(gx: i32, gy: i32) -> bool {
     let region_x = gx.div_euclid(WATER_REGION_CELLS);
     let region_y = gy.div_euclid(WATER_REGION_CELLS);
 
-    // Lagos orgânicos e espaçados: só precisamos consultar regiões próximas.
+    // Lagos são consultados separadamente dos rios.
     for ry in (region_y - 1)..=(region_y + 1) {
         for rx in (region_x - 1)..=(region_x + 1) {
             if let Some((center, radius_x, radius_y)) = lake_for_region(rx, ry) {
@@ -444,20 +547,14 @@ fn is_water_shape_cell(gx: i32, gy: i32) -> bool {
         }
     }
 
-    // Cada par de regiões vizinhas tem uma chance determinística de conexão.
-    // Consultar os pares ao redor da célula mantém os rios contínuos nas bordas
-    // dos chunks, sem depender da ordem em que eles são carregados.
-    for ry in (region_y - 1)..=(region_y + 1) {
-        for rx in (region_x - 1)..=(region_x + 1) {
-            let Some((start, _, _)) = lake_for_region(rx, ry) else { continue };
-            for (nx, ny) in [(rx + 1, ry), (rx, ry + 1)] {
-                let pair_seed = (rx as u32).wrapping_mul(0xC2B2AE35)
-                    ^ (ry as u32).wrapping_mul(0x27D4EB2F)
-                    ^ (nx as u32).wrapping_mul(0x165667B1)
-                    ^ (ny as u32).wrapping_mul(0xD3A2646C);
-                if random01(pair_seed) > 0.38 { continue; }
-                let Some((end, _, _)) = lake_for_region(nx, ny) else { continue };
-                if river_contains(gx, gy, start, end, pair_seed) { return true; }
+    // Um rio pode atravessar até duas regiões além de sua nascente.
+    // Consultar as mesmas regiões em qualquer chunk mantém os cursos contínuos.
+    for ry in (region_y - 2)..=(region_y + 2) {
+        for rx in (region_x - 2)..=(region_x + 2) {
+            if let Some(route) = river_for_region(rx, ry) {
+                if river_contains(gx, gy, route) {
+                    return true;
+                }
             }
         }
     }
