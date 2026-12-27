@@ -637,7 +637,7 @@ async fn main() {
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
-                        let parsed: Option<[f32; 16]> = (|| Some([
+                        let parsed: Option<[f32; 15]> = (|| Some([
                             draft_fields[0].parse().ok()?, draft_fields[1].parse().ok()?,
                             draft_fields[2].parse().ok()?, draft_fields[3].parse().ok()?,
                             draft_fields[8].parse().ok()?, draft_fields[9].parse().ok()?,
