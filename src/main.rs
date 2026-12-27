@@ -557,9 +557,12 @@ fn water_features_for_chunk(
     }
 
     let mut rivers = Vec::new();
-    for ry in (min_ry - 5)..=(max_ry + 5) {
-        for rx in (min_rx - 5)..=(max_rx + 5) {
-            if let Some(route) = river_for_region(rx,ry,settings) {
+    // A busca acompanha o comprimento máximo dos rios para que a configuração
+    // de altura/distância não crie falhas nas bordas dos chunks.
+    let river_margin = ((360.0 * settings.height + 90.0) / region_cells).ceil() as i32 + 1;
+    for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
+        for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
+            if let Some(route) = river_for_region(rx, ry, settings) {
                 rivers.push(route);
             }
         }
