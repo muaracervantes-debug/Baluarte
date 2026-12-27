@@ -428,7 +428,7 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
     let input_w = (sw - input_x - 48.0).max(120.0);
     let button_y = sh - 62.0;
     let list_top = 112.0;
-    let list_bottom = button_y - 12.0;
+    let list_bottom = button_y - 36.0;
     let list_height = (list_bottom - list_top).max(80.0);
 
     draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(20, 23, 29, 255));
@@ -459,14 +459,14 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             "Tamanho das montanhas", "Distancia entre montanhas", "Quantidade de grupos pequenos",
             "Irregularidade dos contornos", "Intensidade regional", "Warp amount", "Region scale",
             "Peso Broad", "Peso Medium", "Peso Detail", "Autômato celular: vizinhos"];
-        let descriptions = ["Escala principal.", "Escala dos detalhes.", "Limiar base (0 a 1).", "Altura das pedras.",
-            "Escala geral das massas.", "Escala das regioes de concentracao.", "Frequencia de pequenos grupos.",
-            "Multiplicador de irregularidade.", "Forca da variacao regional do limiar.",
-            "Amplitude da distorcao espacial.", "Escala do campo de concentracao.",
-            "Peso da escala ampla (normalizado).", "Peso da escala media (normalizado).",
-            "Peso dos detalhes (normalizado).", "Quantidade minima de vizinhos rochosos na regra 3x3."];
+        let descriptions = ["Controla o tamanho das grandes massas de pedra.", "Controla os recortes e as variacoes pequenas nas bordas.", "Define quanta intensidade o terreno precisa para virar pedra.", "Altera a altura vertical de todas as pedras.",
+            "Aumenta ou reduz o tamanho das montanhas.", "Afasta ou aproxima as regioes de concentracao rochosa.", "Controla a frequencia de pequenos agrupamentos.",
+            "Aumenta ou suaviza as deformacoes dos contornos.", "Aumenta a diferenca entre regioes abertas e rochosas.",
+            "Controla quanto o ruido desloca e deforma as formas.", "Altera o tamanho das regioes amplas de concentracao.",
+            "Define a influencia das grandes formas no terreno.", "Define a influencia das formas de tamanho medio.",
+            "Define a influencia dos detalhes e recortes finos.", "Exige mais ou menos celulas rochosas vizinhas para manter a pedra."];
         const FIELD_MAP: [usize; 15] = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-        let row_height = 56.0;
+        let row_height = 64.0;
         let max_scroll = (15.0 * row_height - list_height).max(0.0);
         *scroll = scroll.clamp(0.0, max_scroll);
         if my >= list_top && my <= list_bottom {
@@ -479,9 +479,9 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             let y = list_top + i as f32 * row_height - *scroll;
             if y + row_height < list_top || y > list_bottom { continue; }
             let field = FIELD_MAP[i];
-            let rect = Rect::new(input_x, y + 2.0, input_w, 32.0);
-            draw_text(labels[i], content_x, y + 20.0, 18.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 40.0, 12.0, GRAY);
+            let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
+            draw_text(labels[i], content_x, y + 23.0, 21.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 48.0, 15.0, GRAY);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
                 if *focused == field { Color::from_rgba(55, 76, 101, 255) }
@@ -489,10 +489,10 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
                 else { Color::from_rgba(39, 44, 54, 255) });
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == field { SKYBLUE } else { GRAY });
-            draw_text(&fields[field], rect.x + 10.0, rect.y + 23.0, 19.0, WHITE);
+            draw_text(&fields[field], rect.x + 10.0, rect.y + 27.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = field; }
         }
-        draw_text("Role o scroll para ver todos os parametros", content_x, list_bottom - 3.0, 13.0, LIGHTGRAY);
+        draw_text("Role para ver todos os parametros e suas descricoes", content_x, button_y - 15.0, 15.0, LIGHTGRAY);
     } else {
         draw_text("Camera", content_x, 58.0, 30.0, WHITE);
         draw_text("Configure a movimentacao e os limites de zoom.", content_x, 88.0, 17.0, LIGHTGRAY);
