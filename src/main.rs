@@ -476,8 +476,8 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
         let z0 = gy as f32 * ROCK_GRID;
         let z1 = z0 + ROCK_GRID;
         add_quad(&mut mesh, [
-            vec3(x0, 0.05, z0), vec3(x0, 0.05, z1),
-            vec3(x1, 0.05, z1), vec3(x1, 0.05, z0),
+            vec3(x0, 0.5, z0), vec3(x0, 0.5, z1),
+            vec3(x1, 0.5, z1), vec3(x1, 0.5, z0),
         ], water_color);
     }
     mesh
@@ -756,11 +756,13 @@ async fn main() {
             let top = chunk_y as f32 * CHUNK_SIZE;
             let visible = left + CHUNK_SIZE >= view_left && left <= view_right
                 && top + CHUNK_SIZE >= view_top && top <= view_bottom;
-            if visible && !chunk.water_mesh.indices.is_empty() {
-                draw_mesh(&chunk.water_mesh);
-            }
             if visible && !chunk.mesh.indices.is_empty() {
                 draw_mesh(&chunk.mesh);
+            }
+            // A agua fica ligeiramente acima do solo e e desenhada depois
+            // das pedras para nao ser encoberta por superficies coplanares.
+            if visible && !chunk.water_mesh.indices.is_empty() {
+                draw_mesh(&chunk.water_mesh);
             }
         }
 
