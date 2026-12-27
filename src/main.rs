@@ -9,6 +9,7 @@ const ZOOM_SMOOTHING: f32 = 7.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
 const ROCK_GRID: f32 = 32.0;
+const WATER_SURFACE_HEIGHT: f32 = 1.0;
 const DEFAULT_ROCK_HEIGHT: f32 = 32.0;
 const DEFAULT_BROAD: f32 = 0.075;
 const DEFAULT_DETAIL: f32 = 0.19;
@@ -476,8 +477,8 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
         let z0 = gy as f32 * ROCK_GRID;
         let z1 = z0 + ROCK_GRID;
         add_quad(&mut mesh, [
-            vec3(x0, 0.5, z0), vec3(x0, 0.5, z1),
-            vec3(x1, 0.5, z1), vec3(x1, 0.5, z0),
+            vec3(x0, WATER_SURFACE_HEIGHT, z0), vec3(x0, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z1), vec3(x1, WATER_SURFACE_HEIGHT, z0),
         ], water_color);
     }
     mesh
