@@ -712,6 +712,17 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         }
     }
 
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else { 70.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else { 8 };
+    let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
+    *scroll = (*scroll).clamp(0.0, max_scroll);
+    if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
+        let (_, wheel_y) = mouse_wheel();
+        if wheel_y != 0.0 {
+            *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
+        }
+    }
+
     if *page == 0 {
         draw_text("Formacoes de pedras", content_x, 43.0, 30.0, WHITE);
         draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 75.0, 17.0, LIGHTGRAY);
@@ -726,18 +737,9 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             "Define a influencia das grandes formas no terreno.", "Define a influencia das formas de tamanho medio.",
             "Define a influencia dos detalhes e recortes finos.", "Exige mais ou menos celulas rochosas vizinhas para manter a pedra."];
         const FIELD_MAP: [usize; 15] = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-        let row_height = 64.0;
-        let max_scroll = (15.0 * row_height - list_height).max(0.0);
-        *scroll = scroll.clamp(0.0, max_scroll);
-        if my >= list_top && my <= list_bottom {
-            let (_, wheel_y) = mouse_wheel();
-            if wheel_y != 0.0 {
-                *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
-            }
-        }
         for i in 0..15 {
             let y = list_top + i as f32 * row_height - *scroll;
-            if y + row_height < list_top || y > list_bottom { continue; }
+            if y < list_top || y + row_height > list_bottom { continue; }
             let field = FIELD_MAP[i];
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(labels[i], content_x, y + 23.0, 21.0, WHITE);
@@ -761,7 +763,8 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             "Maior nivel de zoom permitido.", "Variacao do zoom a cada passo do scroll."];
         for i in 0..4 {
             let index = 4 + i;
-            let y = 145.0 + i as f32 * 105.0;
+            let y = list_top + i as f32 * row_height - *scroll;
+            if y < list_top || y + row_height > list_bottom { continue; }
             draw_text(labels[i], content_x, y + 8.0, 23.0, WHITE);
             draw_text(descriptions[i], content_x, y + 35.0, 17.0, GRAY);
             let rect = Rect::new(input_x, y - 14.0, input_w, 48.0);
@@ -780,7 +783,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
         let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
         let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
-        for i in 0..8 { let index=19+i; let y=135.0+i as f32*70.0; let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+        for i in 0..8 { let index=19+i; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
             draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
             let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
