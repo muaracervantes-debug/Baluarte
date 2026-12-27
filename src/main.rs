@@ -68,17 +68,17 @@ fn load_camera_settings() -> CameraSettings {
 impl Default for GenerationSettings {
     fn default() -> Self {
         Self {
-            broad: DEFAULT_BROAD,
-            detail: DEFAULT_DETAIL,
-            island_threshold: DEFAULT_ISLAND_THRESHOLD,
+            broad: 0.02,
+            detail: 0.1,
+            island_threshold: 0.7,
             rock_height: DEFAULT_ROCK_HEIGHT,
             mountain_size: 1.0,
-            mountain_spacing: 1.0,
+            mountain_spacing: 0.5,
             small_group_frequency: 0.35,
             irregularity: 1.0,
             regional_concentration: 0.34,
-            warp_amount: 5.0, region_scale: 0.0024,
-            broad_weight: 0.62, medium_weight: 0.25, detail_weight: 0.13,
+            warp_amount: 20.0, region_scale: 0.0024,
+            broad_weight: 0.55, medium_weight: 0.3, detail_weight: 0.15,
             cellular_neighbors: 5.0,
         }
     }
