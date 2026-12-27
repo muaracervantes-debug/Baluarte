@@ -10,9 +10,9 @@ const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
 const ROCK_GRID: f32 = 32.0;
 const DEFAULT_ROCK_HEIGHT: f32 = 32.0;
-const DEFAULT_BROAD: f32 = 0.075;
-const DEFAULT_DETAIL: f32 = 0.19;
-const DEFAULT_ISLAND_THRESHOLD: f32 = 0.52;
+const DEFAULT_BROAD: f32 = 0.02;
+const DEFAULT_DETAIL: f32 = 0.1;
+const DEFAULT_ISLAND_THRESHOLD: f32 = 0.7;
 
 #[derive(Clone, Copy)]
 struct GenerationSettings {
@@ -72,12 +72,12 @@ impl Default for GenerationSettings {
             island_threshold: DEFAULT_ISLAND_THRESHOLD,
             rock_height: DEFAULT_ROCK_HEIGHT,
             mountain_size: 1.0,
-            mountain_spacing: 1.0,
+            mountain_spacing: 0.5,
             small_group_frequency: 0.35,
             irregularity: 1.0,
             regional_concentration: 0.34,
-            warp_amount: 5.0, region_scale: 0.0024,
-            broad_weight: 0.62, medium_weight: 0.25, detail_weight: 0.13,
+            warp_amount: 20.0, region_scale: 0.0024,
+            broad_weight: 0.55, medium_weight: 0.3, detail_weight: 0.15,
             cellular_neighbors: 5.0,
         }
     }
@@ -99,15 +99,15 @@ fn load_generation_settings() -> GenerationSettings {
             island_threshold: values[2],
             rock_height: values[3],
             mountain_size: values.get(8).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 2.5).unwrap_or(1.0),
-            mountain_spacing: values.get(9).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 3.0).unwrap_or(1.0),
+            mountain_spacing: values.get(9).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 3.0).unwrap_or(0.5),
             small_group_frequency: values.get(10).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.35),
             irregularity: values.get(11).copied().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)).unwrap_or(1.0),
             regional_concentration: values.get(12).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.34),
-            warp_amount: values.get(13).copied().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).unwrap_or(5.0),
+            warp_amount: values.get(13).copied().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).unwrap_or(20.0),
             region_scale: values.get(14).copied().filter(|v| v.is_finite() && (0.0001..=0.05).contains(v)).unwrap_or(0.0024),
-            broad_weight: values.get(15).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.62),
-            medium_weight: values.get(16).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.25),
-            detail_weight: values.get(17).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.13),
+            broad_weight: values.get(15).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.55),
+            medium_weight: values.get(16).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.3),
+            detail_weight: values.get(17).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.15),
             cellular_neighbors: values.get(18).copied().filter(|v| v.is_finite() && (1.0..=8.0).contains(v)).unwrap_or(5.0),
         }
     } else {
