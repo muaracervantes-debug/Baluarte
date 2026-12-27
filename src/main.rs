@@ -400,8 +400,8 @@ fn lake_for_region(rx: i32, ry: i32) -> Option<(Vec2, f32, f32)> {
         18.0 + random01(seed.wrapping_add(11)) * 92.0,
         18.0 + random01(seed.wrapping_add(23)) * 92.0,
     );
-    let radius_x = 4.0 + random01(seed.wrapping_add(37)) * 9.0;
-    let radius_y = 4.0 + random01(seed.wrapping_add(53)) * 8.0;
+    let radius_x = 8.0 + random01(seed.wrapping_add(37)) * 11.0;
+    let radius_y = 7.0 + random01(seed.wrapping_add(53)) * 10.0;
     Some((center, radius_x, radius_y))
 }
 
@@ -459,11 +459,11 @@ fn river_for_region(rx: i32, ry: i32) -> Option<RiverRoute> {
 
     let angle = random01(seed.wrapping_add(13)) * std::f32::consts::TAU;
     let direction = vec2(angle.cos(), angle.sin());
-    let mut end = start + direction * (105.0 + random01(seed.wrapping_add(17)) * 135.0);
+    let mut end = start + direction * (180.0 + random01(seed.wrapping_add(17)) * 180.0);
     let mut ends_in_lake = false;
 
     // Procura lagos na direção do fluxo. O primeiro encontrado vira destino.
-    for distance in 1..=3 {
+    for distance in 1..=4 {
         let target_rx = rx + (direction.x * distance as f32).round() as i32;
         let target_ry = ry + (direction.y * distance as f32).round() as i32;
         if let Some((center, _, _)) = lake_for_region(target_rx, target_ry) {
@@ -481,9 +481,9 @@ fn river_for_region(rx: i32, ry: i32) -> Option<RiverRoute> {
         end,
         direction: (end - start) / length,
         phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
-        meander: 5.0 + random01(seed.wrapping_add(31)) * 13.0,
-        width_start: if starts_in_lake { 1.8 } else { 0.8 },
-        width_end: if ends_in_lake { 2.4 } else { 1.2 },
+        meander: 10.0 + random01(seed.wrapping_add(31)) * 20.0,
+        width_start: if starts_in_lake { 2.8 } else { 1.4 },
+        width_end: if ends_in_lake { 3.8 } else { 2.0 },
         seed,
     })
 }
@@ -554,8 +554,8 @@ fn water_features_for_chunk(
     }
 
     let mut rivers = Vec::new();
-    for ry in (min_ry - 3)..=(max_ry + 3) {
-        for rx in (min_rx - 3)..=(max_rx + 3) {
+    for ry in (min_ry - 5)..=(max_ry + 5) {
+        for rx in (min_rx - 5)..=(max_rx + 5) {
             if let Some(route) = river_for_region(rx, ry) {
                 rivers.push(route);
             }
