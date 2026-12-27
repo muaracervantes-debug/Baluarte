@@ -417,7 +417,7 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 13], focused: &mut usize, page: &mut usize, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usize, status: &mut String) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
