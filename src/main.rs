@@ -417,16 +417,24 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usize, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
     let clicked = is_mouse_button_pressed(MouseButton::Left);
     let sidebar_w = (sw * 0.24).clamp(210.0, 300.0);
+    let content_x = sidebar_w + 42.0;
+    let input_x = content_x + 350.0;
+    let input_w = (sw - input_x - 48.0).max(120.0);
+    let button_y = sh - 62.0;
+    let list_top = 112.0;
+    let list_bottom = button_y - 12.0;
+    let list_height = (list_bottom - list_top).max(80.0);
+
     draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(20, 23, 29, 255));
     draw_rectangle(0.0, 0.0, sidebar_w, sh, Color::from_rgba(30, 35, 44, 255));
-    draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 23.0, WHITE);
-    draw_text("FERRAMENTAS", 28.0, 94.0, 15.0, GRAY);
+    draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
+    draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
     for (i, label) in ["Formacoes de pedras", "Camera"].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
@@ -436,19 +444,17 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             if active { Color::from_rgba(66, 83, 105, 255) }
             else if hover { Color::from_rgba(52, 61, 74, 255) }
             else { Color::from_rgba(38, 45, 56, 255) });
-        draw_text(label, 27.0, rect.y + 30.0, 19.0, WHITE);
+        draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused = if i == 0 { 0 } else { 19 };
+            *focused = if i == 0 { 0 } else { 4 };
+            *scroll = 0.0;
         }
     }
 
-    let content_x = sidebar_w + 42.0;
-    let input_x = content_x + 330.0;
-    let input_w = (sw - input_x - 48.0).max(120.0);
     if *page == 0 {
-        draw_text("Formacoes de pedras", content_x, 48.0, 28.0, WHITE);
-        draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 74.0, 15.0, LIGHTGRAY);
+        draw_text("Formacoes de pedras", content_x, 43.0, 30.0, WHITE);
+        draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 75.0, 17.0, LIGHTGRAY);
         let labels = ["Broad", "Detail", "Island Threshold", "Rock Height",
             "Tamanho das montanhas", "Distancia entre montanhas", "Quantidade de grupos pequenos",
             "Irregularidade dos contornos", "Intensidade regional", "Warp amount", "Region scale",
@@ -459,21 +465,34 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             "Amplitude da distorcao espacial.", "Escala do campo de concentracao.",
             "Peso da escala ampla (normalizado).", "Peso da escala media (normalizado).",
             "Peso dos detalhes (normalizado).", "Quantidade minima de vizinhos rochosos na regra 3x3."];
+        const FIELD_MAP: [usize; 15] = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+        let row_height = 56.0;
+        let max_scroll = (15.0 * row_height - list_height).max(0.0);
+        *scroll = scroll.clamp(0.0, max_scroll);
+        if my >= list_top && my <= list_bottom {
+            let (_, wheel_y) = mouse_wheel();
+            if wheel_y != 0.0 {
+                *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
+            }
+        }
         for i in 0..15 {
-            let y = 100.0 + i as f32 * 35.0;
-            let rect = Rect::new(input_x, y - 12.0, input_w, 30.0);
-            draw_text(labels[i], content_x, y + 1.0, 16.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 14.0, 10.0, GRAY);
+            let y = list_top + i as f32 * row_height - *scroll;
+            if y + row_height < list_top || y > list_bottom { continue; }
+            let field = FIELD_MAP[i];
+            let rect = Rect::new(input_x, y + 2.0, input_w, 32.0);
+            draw_text(labels[i], content_x, y + 20.0, 18.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 40.0, 12.0, GRAY);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
-                if *focused == i { Color::from_rgba(55, 76, 101, 255) }
+                if *focused == field { Color::from_rgba(55, 76, 101, 255) }
                 else if hover { Color::from_rgba(55, 61, 72, 255) }
                 else { Color::from_rgba(39, 44, 54, 255) });
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
-                if *focused == i { SKYBLUE } else { GRAY });
-            draw_text(&fields[i], rect.x + 10.0, rect.y + 21.0, 17.0, WHITE);
-            if clicked && rect.contains(vec2(mx, my)) { *focused = i; }
+                if *focused == field { SKYBLUE } else { GRAY });
+            draw_text(&fields[field], rect.x + 10.0, rect.y + 23.0, 19.0, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) { *focused = field; }
         }
+        draw_text("Role o scroll para ver todos os parametros", content_x, list_bottom - 3.0, 13.0, LIGHTGRAY);
     } else {
         draw_text("Camera", content_x, 58.0, 30.0, WHITE);
         draw_text("Configure a movimentacao e os limites de zoom.", content_x, 88.0, 17.0, LIGHTGRAY);
@@ -481,10 +500,10 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
         let descriptions = ["Velocidade de deslocamento da camera.", "Menor nivel de zoom permitido.",
             "Maior nivel de zoom permitido.", "Variacao do zoom a cada passo do scroll."];
         for i in 0..4 {
-            let index = 19 + i;
+            let index = 4 + i;
             let y = 145.0 + i as f32 * 105.0;
-            draw_text(labels[i], content_x, y + 8.0, 21.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 32.0, 15.0, GRAY);
+            draw_text(labels[i], content_x, y + 8.0, 23.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 35.0, 17.0, GRAY);
             let rect = Rect::new(input_x, y - 14.0, input_w, 48.0);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
@@ -493,24 +512,24 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
                 else { Color::from_rgba(39, 44, 54, 255) });
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == index { SKYBLUE } else { GRAY });
-            draw_text(&fields[index], rect.x + 12.0, rect.y + 31.0, 21.0, WHITE);
+            draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
     }
+
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
             fields[*focused].push(ch);
         }
     }
     if is_key_pressed(KeyCode::Backspace) { fields[*focused].pop(); }
-    let button_y = sh - 62.0;
     let save_rect = Rect::new(content_x, button_y, 150.0, 42.0);
     let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 42.0);
     draw_rectangle(save_rect.x, save_rect.y, save_rect.w, save_rect.h, Color::from_rgba(42, 125, 76, 255));
-    draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 28.0, 20.0, WHITE);
+    draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 29.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
-    draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 28.0, 20.0, WHITE);
-    if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 13.0, YELLOW); }
+    draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 29.0, 21.0, WHITE);
+    if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 14.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
     MenuAction::None
@@ -544,6 +563,7 @@ async fn main() {
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
+    let mut menu_scroll = 0.0f32;
     let mut menu_status = String::new();
 
     loop {
@@ -633,7 +653,7 @@ async fn main() {
 
         set_default_camera();
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_status);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
