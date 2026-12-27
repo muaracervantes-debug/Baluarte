@@ -135,6 +135,7 @@ struct Rock {
 struct Chunk {
     rocks: Vec<Rock>,
     mesh: Mesh,
+    water_mesh: Mesh,
 }
 
 fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
@@ -361,13 +362,140 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings))
 }
 
+
+const WATER_REGION_CELLS: i32 = 96;
+
+// Cada região pode conter um lago. A posição e o tamanho dependem apenas
+// das coordenadas da região, mantendo o resultado estável no mundo infinito.
+fn lake_for_region(rx: i32, ry: i32) -> Option<(Vec2, f32, f32)> {
+    let seed = (rx as u32).wrapping_mul(0x9E3779B9)
+        ^ (ry as u32).wrapping_mul(0x85EBCA6B) ^ 0x51A7E123;
+    if random01(seed) > 0.42 { return None; }
+
+    let x = rx as f32 * WATER_REGION_CELLS as f32 + 12.0
+        + random01(seed.wrapping_add(11)) * 72.0;
+    let y = ry as f32 * WATER_REGION_CELLS as f32 + 12.0
+        + random01(seed.wrapping_add(23)) * 72.0;
+    let radius_x = 4.0 + random01(seed.wrapping_add(37)) * 6.0;
+    let radius_y = 3.5 + random01(seed.wrapping_add(53)) * 5.5;
+    Some((vec2(x, y), radius_x, radius_y))
+}
+
+fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32) -> bool {
+    let dx = (gx as f32 + 0.5 - center.x) / radius_x;
+    let dy = (gy as f32 + 0.5 - center.y) / radius_y;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let variation = value_noise(
+        gx as f32 * 0.19 + center.x * 0.13,
+        gy as f32 * 0.19 - center.y * 0.11,
+    );
+    distance <= 0.82 + variation * 0.36
+}
+
+fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let length_squared = ab.length_squared();
+    if length_squared <= 0.0001 { return point.distance_squared(a); }
+    let t = ((point - a).dot(ab) / length_squared).clamp(0.0, 1.0);
+    point.distance_squared(a + ab * t)
+}
+
+// Liga lagos de regiões vizinhas com um arco quadrático. A largura cresce
+// suavemente ao longo do percurso e varia ligeiramente de trecho para trecho.
+fn river_contains(
+    gx: i32, gy: i32, start: Vec2, end: Vec2, seed: u32,
+) -> bool {
+    let delta = end - start;
+    let length = delta.length();
+    if length < 1.0 { return false; }
+    let perpendicular = vec2(-delta.y, delta.x) / length;
+    let bend = (random01(seed.wrapping_add(71)) - 0.5) * length * 0.42;
+    let control = (start + end) * 0.5 + perpendicular * bend;
+    let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
+    let mut previous = start;
+    for step in 1..=16 {
+        let t = step as f32 / 16.0;
+        let inverse = 1.0 - t;
+        let current = start * (inverse * inverse)
+            + control * (2.0 * inverse * t) + end * (t * t);
+        let width = 1.15 + t * 0.9
+            + (random01(seed.wrapping_add(step as u32 * 13)) - 0.5) * 0.45;
+        if segment_distance_squared(point, previous, current) <= width * width {
+            return true;
+        }
+        previous = current;
+    }
+    false
+}
+
+fn is_water_shape_cell(gx: i32, gy: i32) -> bool {
+    let region_x = gx.div_euclid(WATER_REGION_CELLS);
+    let region_y = gy.div_euclid(WATER_REGION_CELLS);
+
+    // Lagos orgânicos e espaçados: só precisamos consultar regiões próximas.
+    for ry in (region_y - 1)..=(region_y + 1) {
+        for rx in (region_x - 1)..=(region_x + 1) {
+            if let Some((center, radius_x, radius_y)) = lake_for_region(rx, ry) {
+                if lake_contains(gx, gy, center, radius_x, radius_y) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Cada par de regiões vizinhas tem uma chance determinística de conexão.
+    // Consultar os pares ao redor da célula mantém os rios contínuos nas bordas
+    // dos chunks, sem depender da ordem em que eles são carregados.
+    for ry in (region_y - 1)..=(region_y + 1) {
+        for rx in (region_x - 1)..=(region_x + 1) {
+            let Some((start, _, _)) = lake_for_region(rx, ry) else { continue };
+            for (nx, ny) in [(rx + 1, ry), (rx, ry + 1)] {
+                let pair_seed = (rx as u32).wrapping_mul(0xC2B2AE35)
+                    ^ (ry as u32).wrapping_mul(0x27D4EB2F)
+                    ^ (nx as u32).wrapping_mul(0x165667B1)
+                    ^ (ny as u32).wrapping_mul(0xD3A2646C);
+                if random01(pair_seed) > 0.38 { continue; }
+                let Some((end, _, _)) = lake_for_region(nx, ny) else { continue };
+                if river_contains(gx, gy, start, end, pair_seed) { return true; }
+            }
+        }
+    }
+    false
+}
+
+fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
+    let mut mesh = Mesh {
+        vertices: Vec::with_capacity(water_cells.len() * 4),
+        indices: Vec::with_capacity(water_cells.len() * 6),
+        texture: None,
+    };
+    let water_color = Color::from_rgba(48, 132, 176, 255);
+    for &(gx, gy) in water_cells {
+        let x0 = gx as f32 * ROCK_GRID;
+        let x1 = x0 + ROCK_GRID;
+        let z0 = gy as f32 * ROCK_GRID;
+        let z1 = z0 + ROCK_GRID;
+        add_quad(&mut mesh, [
+            vec3(x0, 0.05, z0), vec3(x0, 0.05, z1),
+            vec3(x1, 0.05, z1), vec3(x1, 0.05, z0),
+        ], water_color);
+    }
+    mesh
+}
+
 fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
     let mut rocks = Vec::new();
+    let mut water_cells = Vec::new();
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
-            if !is_rock_cell(gx, gy, settings) { continue; }
+            if !is_rock_cell(gx, gy, settings) {
+                if is_water_shape_cell(gx, gy) {
+                    water_cells.push((gx, gy));
+                }
+                continue;
+            }
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
@@ -378,7 +506,8 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> 
         }
     }
     let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings);
-    Chunk { rocks, mesh }
+    let water_mesh = build_water_mesh(&water_cells);
+    Chunk { rocks, mesh, water_mesh }
 }
 
 fn update_loaded_chunks(
@@ -627,6 +756,9 @@ async fn main() {
             let top = chunk_y as f32 * CHUNK_SIZE;
             let visible = left + CHUNK_SIZE >= view_left && left <= view_right
                 && top + CHUNK_SIZE >= view_top && top <= view_bottom;
+            if visible && !chunk.water_mesh.indices.is_empty() {
+                draw_mesh(&chunk.water_mesh);
+            }
             if visible && !chunk.mesh.indices.is_empty() {
                 draw_mesh(&chunk.mesh);
             }
