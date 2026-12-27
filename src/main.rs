@@ -277,10 +277,26 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
     let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
 
+    // Campo independente de concentração regional, em escala bem maior
+    // que as formações. Ele cria zonas abertas e zonas com mais rocha,
+    // sem impor espaçamento regular entre montanhas.
+    let region_scale = 0.0024;
+    let concentration = value_noise(
+        x * region_scale + 137.4,
+        y * region_scale - 83.2,
+    );
+
+    // Em regiões pouco concentradas o limiar sobe; em regiões concentradas
+    // ele desce. A variação é limitada para preservar a identidade do ruído
+    // multiescala e seus contornos.
+    let regional_threshold = (
+        settings.island_threshold + (0.5 - concentration) * 0.34
+    ).clamp(0.48, 0.88);
+
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
     let terrain = broad * 0.62 + medium * 0.25 + detail * 0.13;
-    terrain >= settings.island_threshold
+    terrain >= regional_threshold
 }
 
 // Uma etapa determinística de autômato celular remove pontos isolados,
