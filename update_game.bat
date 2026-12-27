@@ -44,7 +44,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-git fetch %REMOTE% "%TARGET_BRANCH%"
+git fetch %REMOTE% "+refs/heads/%TARGET_BRANCH%:refs/remotes/%REMOTE%/%TARGET_BRANCH%"
 if errorlevel 1 (
     echo.
     echo ERRO: Falha ao buscar a branch. Verifique sua conexao.
