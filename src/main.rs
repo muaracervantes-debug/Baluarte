@@ -258,169 +258,53 @@ fn value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * ty
 }
 
-// Cada macrocelula recebe uma formação determinística. A distribuição usa
-// tamanhos ponderados: muitas pequenas, menos médias e poucas grandes.
-fn formation_candidate(tx: i32, ty: i32, settings: &GenerationSettings) -> (Vec2, f32, f32, f32, u32) {
-    let seed = (tx as u32).wrapping_mul(0x9E3779B9)
-        ^ (ty as u32).wrapping_mul(0x85EBCA6B) ^ 0xBADA551;
-    // Macrocelulas mais espaçadas permitem que as formações grandes
-    // tenham dimensões realmente diferentes das pequenas.
-    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
-    let jitter_x = (random01(seed.wrapping_add(11)) - 0.5) * spacing * 0.42;
-    let jitter_y = (random01(seed.wrapping_add(23)) - 0.5) * spacing * 0.42;
-    let center = vec2((tx as f32 + 0.5) * spacing + jitter_x,
-                      (ty as f32 + 0.5) * spacing + jitter_y);
+// Campo-base multiescala: as massas rochosas emergem do terreno,
+// em vez de serem posicionadas como montanhas individuais.
+fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
+    let x = gx as f32;
+    let y = gy as f32;
 
-    // Raios medidos em células da grid: pequena, média e grande têm
-    // escalas espaciais distintas, não apenas contagens diferentes.
-    let roll = random01(seed.wrapping_add(37));
-    let size = if roll < 0.42 {
-        2.5 + random01(seed.wrapping_add(41)) * 2.5
-    } else if roll < 0.82 {
-        6.5 + random01(seed.wrapping_add(43)) * 4.5
-    } else {
-        17.0 + random01(seed.wrapping_add(47)) * 10.0
-    };
-    let angle = random01(seed.wrapping_add(53)) * std::f32::consts::TAU;
-    let aspect = 0.72 + random01(seed.wrapping_add(59)) * 0.56;
-    (center, size, angle, aspect, seed)
+    // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
+    let warp_amount = 5.0;
+    let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
+    let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
+    let wx = x + warp_x;
+    let wy = y + warp_y;
+
+    let broad_scale = (settings.broad * 0.22).clamp(0.006, 0.04);
+    let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
+    let broad = value_noise(wx * broad_scale, wy * broad_scale);
+    let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
+    let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
+
+    // A escala ampla define as massas; escalas menores recortam e variam
+    // as bordas sem transformar tudo em pequenos círculos.
+    let terrain = broad * 0.62 + medium * 0.25 + detail * 0.13;
+    terrain >= settings.island_threshold
 }
 
-
-fn formation_contains(
-    point: Vec2,
-    center: Vec2,
-    radius: f32,
-    angle: f32,
-    aspect: f32,
-    seed: u32,
-    settings: &GenerationSettings,
-) -> bool {
-    // Cada formação é uma união de núcleos irregulares. Núcleos alinhados
-    // em trajetórias curvas criam massas alongadas; ramificações acrescentam
-    // braços e recortes sem voltar ao contorno radial/circular.
-    let count = if radius < 5.5 { 2 } else if radius < 14.0 { 4 } else { 8 };
-    let axis = vec2(angle.cos(), angle.sin());
-    let side = vec2(-axis.y, axis.x);
-    let mut lobes = [(Vec2::ZERO, 0.0_f32); 12];
-
-    for index in 0..count {
-        let t = if count == 1 { 0.0 } else {
-            index as f32 / (count - 1) as f32 - 0.5
-        };
-        // O eixo central faz curvas e desvios fortes, em vez de formar uma
-        // cápsula simétrica. Cada núcleo também tem escala independente.
-        let along = t * radius * (1.0 + (random01(seed.wrapping_add(97 + index as u32 * 29)) - 0.5) * 0.55);
-        let lateral = (random01(seed.wrapping_add(101 + index as u32 * 17)) - 0.5)
-            * radius * if radius >= 14.0 { 0.95 } else { 0.62 };
-        let secondary = (random01(seed.wrapping_add(107 + index as u32 * 23)) - 0.5)
-            * radius * 0.28;
-        let offset = axis * (along + secondary) + side * lateral;
-        let lobe_radius = radius * (0.22 + random01(seed.wrapping_add(103 + index as u32 * 19)) * 0.19);
-        lobes[index] = (center + offset, lobe_radius);
-    }
-
-    // Braços em direções independentes, não apenas nas laterais do mesmo eixo.
-    let branch_count = if radius < 5.5 { 0 } else if radius < 14.0 { 2 } else { 4 };
-    for branch in 0..branch_count {
-        let index = branch % count;
-        let (base, _) = lobes[index];
-        let branch_angle = random01(seed.wrapping_add(211 + branch as u32 * 13))
-            * std::f32::consts::TAU;
-        let branch_direction = vec2(branch_angle.cos(), branch_angle.sin());
-        let distance = radius * (0.38 + random01(seed.wrapping_add(223 + branch as u32 * 11)) * 0.24);
-        let branch_center = base + branch_direction * distance
-            + side * (random01(seed.wrapping_add(227 + branch as u32 * 7)) - 0.5) * radius * 0.22;
-        let branch_radius = radius * (0.19 + random01(seed.wrapping_add(229 + branch as u32 * 5)) * 0.13);
-        lobes[count + branch] = (branch_center, branch_radius);
-    }
-
-    let local = point - center;
-    let rotated = vec2(
-        local.x * angle.cos() + local.y * angle.sin(),
-        -local.x * angle.sin() + local.y * angle.cos(),
-    );
-    let warped = vec2(
-        rotated.x + (value_noise(rotated.x * 0.24 + seed as f32 * 0.00013, rotated.y * 0.24) - 0.5) * radius * 0.16,
-        rotated.y + (value_noise(rotated.x * 0.24, rotated.y * 0.24 + seed as f32 * 0.00017) - 0.5) * radius * 0.16,
-    );
-    let point = center + vec2(
-        warped.x * angle.cos() - warped.y * angle.sin(),
-        warped.x * angle.sin() + warped.y * angle.cos(),
-    );
-
-    for (lobe_center, lobe_radius) in lobes.iter().take(count + branch_count) {
-        let dx = (point.x - lobe_center.x) / aspect;
-        let dy = point.y - lobe_center.y;
-        let edge = value_noise(
-            point.x * settings.detail.max(0.01) * 1.8 + seed as f32 * 0.00019,
-            point.y * settings.detail.max(0.01) * 1.8 - seed as f32 * 0.00023,
-        );
-        let irregular_radius = *lobe_radius * (0.82 + edge * 0.36);
-        if dx * dx + dy * dy <= irregular_radius * irregular_radius {
-            return true;
-        }
-    }
-    false
-}
-
-// Impede que formações grandes se encostem. A prioridade baseada no hash
-// torna o resultado estável independentemente da ordem de geração dos chunks.
-fn formation_is_kept(tx: i32, ty: i32, radius: f32, seed: u32, settings: &GenerationSettings) -> bool {
-    let (center, _, _, _, _) = formation_candidate(tx, ty, settings);
-    for oy in -2..=2 {
-        for ox in -2..=2 {
-            if ox == 0 && oy == 0 { continue; }
-            let nx = tx + ox;
-            let ny = ty + oy;
-            let (other_center, other_radius, _, _, other_seed) = formation_candidate(nx, ny, settings);
-            let dx = center.x - other_center.x;
-            let dy = center.y - other_center.y;
-            let min_distance = radius + other_radius + 2.0;
-            if dx * dx + dy * dy < min_distance * min_distance && other_seed < seed {
-                return false;
-            }
-        }
-    }
-    true
-}
-
+// Uma etapa determinística de autômato celular remove pontos isolados,
+// fecha pequenos buracos e dá continuidade às massas rochosas.
 fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     const SPAWN_CLEAR_RADIUS: f32 = 8.0;
     let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
     let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-    if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS { return false; }
+    if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS {
+        return false;
+    }
 
-    let spacing = (1.0 / settings.broad.max(0.015) * 4.5).clamp(48.0, 84.0);
-    let px = gx as f32 + 0.5;
-    let py = gy as f32 + 0.5;
-    let tx = (px / spacing).floor() as i32;
-    let ty = (py / spacing).floor() as i32;
-
-    for oy in -2..=2 {
-        for ox in -2..=2 {
-            let cx = tx + ox;
-            let cy = ty + oy;
-            let (center, radius, angle, aspect, seed) = formation_candidate(cx, cy, settings);
-            // Pequenos grupos são deliberadamente menos frequentes para
-            // evitar que o terreno fique coberto por pontos isolados.
-            if radius < 5.5 && random01(seed.wrapping_add(307)) > 0.42 { continue; }
-            if !formation_is_kept(cx, cy, radius, seed, settings) { continue; }
-
-            if formation_contains(
-                vec2(px, py),
-                center,
-                radius,
-                angle,
-                aspect,
-                seed,
-                settings,
-            ) {
-                return true;
+    let mut neighbors = 0;
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            if base_rock_cell(gx + ox, gy + oy, settings) {
+                neighbors += 1;
             }
         }
     }
-    false
+
+    // Regra de maioria suaviza o campo em escala de uma célula.
+    // Em empate, preserva o estado original para evitar expansão excessiva.
+    neighbors >= 5 || (neighbors == 4 && base_rock_cell(gx, gy, settings))
 }
 
 fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
