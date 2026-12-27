@@ -528,30 +528,56 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     false
 }
 
-fn is_water_shape_cell(gx: i32, gy: i32) -> bool {
-    let region_x = gx.div_euclid(WATER_REGION_CELLS);
-    let region_y = gy.div_euclid(WATER_REGION_CELLS);
+// Prepara os elementos hidrográficos uma única vez por chunk, em vez de
+// recalcular as mesmas regiões para cada célula. A margem cobre rios que
+// começam fora do chunk e atravessam sua área.
+fn water_features_for_chunk(
+    chunk_x: i32,
+    chunk_y: i32,
+) -> (Vec<(Vec2, f32, f32)>, Vec<RiverRoute>) {
+    let first_gx = chunk_x * CHUNK_CELLS;
+    let last_gx = first_gx + CHUNK_CELLS - 1;
+    let first_gy = chunk_y * CHUNK_CELLS;
+    let last_gy = first_gy + CHUNK_CELLS - 1;
+    let min_rx = first_gx.div_euclid(WATER_REGION_CELLS);
+    let max_rx = last_gx.div_euclid(WATER_REGION_CELLS);
+    let min_ry = first_gy.div_euclid(WATER_REGION_CELLS);
+    let max_ry = last_gy.div_euclid(WATER_REGION_CELLS);
 
-    // Lagos são consultados separadamente dos rios.
-    for ry in (region_y - 1)..=(region_y + 1) {
-        for rx in (region_x - 1)..=(region_x + 1) {
-            if let Some((center, radius_x, radius_y)) = lake_for_region(rx, ry) {
-                if lake_contains(gx, gy, center, radius_x, radius_y) {
-                    return true;
-                }
+    let mut lakes = Vec::new();
+    for ry in (min_ry - 1)..=(max_ry + 1) {
+        for rx in (min_rx - 1)..=(max_rx + 1) {
+            if let Some(lake) = lake_for_region(rx, ry) {
+                lakes.push(lake);
             }
         }
     }
 
-    // Um rio pode atravessar até duas regiões além de sua nascente.
-    // Consultar as mesmas regiões em qualquer chunk mantém os cursos contínuos.
-    for ry in (region_y - 3)..=(region_y + 3) {
-        for rx in (region_x - 3)..=(region_x + 3) {
+    let mut rivers = Vec::new();
+    for ry in (min_ry - 3)..=(max_ry + 3) {
+        for rx in (min_rx - 3)..=(max_rx + 3) {
             if let Some(route) = river_for_region(rx, ry) {
-                if river_contains(gx, gy, route) {
-                    return true;
-                }
+                rivers.push(route);
             }
+        }
+    }
+    (lakes, rivers)
+}
+
+fn is_water_shape_cell(
+    gx: i32,
+    gy: i32,
+    lakes: &[(Vec2, f32, f32)],
+    rivers: &[RiverRoute],
+) -> bool {
+    for &(center, radius_x, radius_y) in lakes {
+        if lake_contains(gx, gy, center, radius_x, radius_y) {
+            return true;
+        }
+    }
+    for &route in rivers {
+        if river_contains(gx, gy, route) {
+            return true;
         }
     }
     false
@@ -580,12 +606,13 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
 fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
     let mut rocks = Vec::new();
     let mut water_cells = Vec::new();
+    let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x, chunk_y);
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
             if !is_rock_cell(gx, gy, settings) {
-                if is_water_shape_cell(gx, gy) {
+                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers) {
                     water_cells.push((gx, gy));
                 }
                 continue;
