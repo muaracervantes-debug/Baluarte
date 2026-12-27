@@ -366,16 +366,18 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
 
 const WATER_REGION_CELLS: f32 = 128.0;
 #[derive(Clone, Copy)]
-struct WaterSettings { lake_rarity:f32, river_rarity:f32, width:f32, height:f32, distance:f32, sinuosity:f32 }
-impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, width:1.0, height:1.0, distance:1.0, sinuosity:1.0 } } }
+struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
+impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
 fn load_water_settings()->WaterSettings {
  let Ok(c)=std::fs::read_to_string("water_settings.cfg") else { return WaterSettings::default(); };
  let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
- if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) && (0.25..=4.0).contains(&v[2]) && (0.25..=4.0).contains(&v[3]) && (0.5..=3.0).contains(&v[4]) && (0.0..=3.0).contains(&v[5]) {
- WaterSettings { lake_rarity:v[0], river_rarity:v[1], width:v[2], height:v[3], distance:v[4], sinuosity:v[5] }
+ if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) && (0.25..=4.0).contains(&v[2]) && (0.25..=4.0).contains(&v[3]) && (0.5..=3.0).contains(&v[4]) && (0.0..=3.0).contains(&v[5]) && (0.25..=4.0).contains(&v[6]) && (0.0..=3.0).contains(&v[7]) {
+ WaterSettings { lake_rarity:v[0], river_rarity:v[1], river_width:v[2], river_length:v[3], distance:v[4], river_sinuosity:v[5], lake_size:v[6], lake_sinuosity:v[7] }
+ } else if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) && (0.25..=4.0).contains(&v[2]) && (0.25..=4.0).contains(&v[3]) && (0.5..=3.0).contains(&v[4]) && (0.0..=3.0).contains(&v[5]) {
+ WaterSettings { lake_rarity:v[0], river_rarity:v[1], river_width:v[2], river_length:v[3], distance:v[4], river_sinuosity:v[5], lake_size:1.0, lake_sinuosity:1.0 }
  } else { WaterSettings::default() }
 }
-fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { std::fs::write("water_settings.cfg",format!("{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.width,v.height,v.distance,v.sinuosity)) }
+fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { std::fs::write("water_settings.cfg",format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
 
 #[derive(Clone, Copy)]
 struct RiverRoute {
@@ -406,8 +408,8 @@ fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
-    let radius_x=(8.0+random01(seed.wrapping_add(37))*11.0)*settings.river_width;
-    let radius_y=(7.0+random01(seed.wrapping_add(53))*10.0)*settings.river_length;
+    let radius_x=(8.0+random01(seed.wrapping_add(37))*11.0)*settings.lake_size;
+    let radius_y=(7.0+random01(seed.wrapping_add(53))*10.0)*settings.lake_size;
     Some((center, radius_x, radius_y))
 }
 
@@ -675,7 +677,7 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 25], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -776,9 +778,9 @@ fn draw_dev_menu(fields: &mut [String; 25], focused: &mut usize, page: &mut usiz
     } else {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
-        let labels=["Raridade dos lagos","Raridade dos rios","Largura","Altura","Distância","Sinuosidade"];
-        let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Escala a largura de lagos e rios.","Escala o comprimento dos rios e o eixo maior dos lagos.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios."];
-        for i in 0..6 { let index=19+i; let y=135.0+i as f32*70.0; let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+        let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
+        let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
+        for i in 0..8 { let index=19+i; let y=135.0+i as f32*70.0; let rect=Rect::new(input_x,y+5.0,input_w,38.0);
             draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
             let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
@@ -975,10 +977,10 @@ async fn main() {
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
                     } else if selected_page==2 {
-                        let parsed:Option<[f32;6]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?]))();
+                        let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&(0.25..=4.0).contains(&v[2])&&(0.25..=4.0).contains(&v[3])&&(0.5..=3.0).contains(&v[4])&&(0.0..=3.0).contains(&v[5]);
-                            if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],width:v[2],height:v[3],distance:v[4],sinuosity:v[5]};
+                            if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
                                 match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
                         } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
@@ -1036,8 +1038,8 @@ async fn main() {
                         let defaults=WaterSettings::default();
                         match save_water_settings(&defaults){Ok(())=>{
                             water_settings=defaults;
-                            draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.width.to_string();
-                            draft_fields[22]=defaults.height.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.sinuosity.to_string();
+                            draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
+                            draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
                             chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);
                             menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
