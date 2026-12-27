@@ -55,10 +55,10 @@ fn load_camera_settings() -> CameraSettings {
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
     if values.len() >= 8
-        && values[4].is_finite() && values[4] > 0.0 && values[4] <= 10000.0
-        && values[5].is_finite() && values[5] > 0.0 && values[5] <= 10.0
-        && values[6].is_finite() && values[6] > values[5] && values[6] <= 10.0
-        && values[7].is_finite() && values[7] > 0.0 && values[7] <= 10.0
+        && values[4].is_finite() && values[4] > 0.0
+        && values[5].is_finite() && values[5] > 0.0
+        && values[6].is_finite() && values[6] > values[5]
+        && values[7].is_finite() && values[7] > 0.0
     {
         CameraSettings { move_speed: values[4], min_zoom: values[5], max_zoom: values[6], zoom_step: values[7] }
     } else { CameraSettings::default() }
@@ -89,30 +89,28 @@ fn load_generation_settings() -> GenerationSettings {
         return GenerationSettings::default();
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() >= 4 && values.iter().take(4).all(|v| v.is_finite())
-        && values[0] > 0.0 && values[1] > 0.0
-        && (0.0..=1.0).contains(&values[2])
-        && values[3] > 0.0 && values[3] <= 10000.0
+    if values.len() < 4 || !values.iter().take(4).all(|v| v.is_finite())
+        || values[0] <= 0.0 || values[1] <= 0.0
+        || !(0.0..=1.0).contains(&values[2]) || values[3] <= 0.0
     {
-        GenerationSettings {
-            broad: values[0],
-            detail: values[1],
-            island_threshold: values[2],
-            rock_height: values[3],
-            mountain_size: values.get(8).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 2.5).unwrap_or(1.0),
-            mountain_spacing: values.get(9).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 3.0).unwrap_or(1.0),
-            small_group_frequency: values.get(10).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.35),
-            irregularity: values.get(11).copied().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)).unwrap_or(1.0),
-            regional_concentration: values.get(12).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.34),
-            warp_amount: values.get(13).copied().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).unwrap_or(5.0),
-            region_scale: values.get(14).copied().filter(|v| v.is_finite() && (0.0001..=0.05).contains(v)).unwrap_or(0.0024),
-            broad_weight: values.get(15).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.62),
-            medium_weight: values.get(16).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.25),
-            detail_weight: values.get(17).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.13),
-            cellular_neighbors: values.get(18).copied().filter(|v| v.is_finite() && (1.0..=8.0).contains(v)).unwrap_or(5.0),
-        }
-    } else {
-        GenerationSettings::default()
+        return GenerationSettings::default();
+    }
+    let d = GenerationSettings::default();
+    let read = |i: usize, fallback: f32| values.get(i).copied().filter(|v| v.is_finite()).unwrap_or(fallback);
+    let v = [read(8,d.mountain_size),read(9,d.mountain_spacing),read(10,d.small_group_frequency),
+        read(11,d.irregularity),read(12,d.regional_concentration),read(13,d.warp_amount),
+        read(14,d.region_scale),read(15,d.broad_weight),read(16,d.medium_weight),
+        read(17,d.detail_weight),read(18,d.cellular_neighbors)];
+    GenerationSettings {
+        broad:values[0],detail:values[1],island_threshold:values[2],rock_height:values[3],
+        mountain_size:if v[0]>0.0 {v[0]} else {d.mountain_size},
+        mountain_spacing:if v[1]>0.0 {v[1]} else {d.mountain_spacing},
+        small_group_frequency:if (0.0..=1.0).contains(&v[2]) {v[2]} else {d.small_group_frequency},
+        irregularity:v[3],
+        regional_concentration:if (0.0..=1.0).contains(&v[4]) {v[4]} else {d.regional_concentration},
+        warp_amount:v[5],
+        region_scale:if v[6]>0.0 {v[6]} else {d.region_scale},
+        broad_weight:v[7],medium_weight:v[8],detail_weight:v[9],cellular_neighbors:v[10],
     }
 }
 
@@ -197,8 +195,7 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             'expand: while y + height < CHUNK_CELLS {
                 for dx in 0..width {
                     let next = ((y + height) * CHUNK_CELLS + x + dx) as usize;
-                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
-                        break 'expand;
+                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {                        break 'expand;
                     }
                 }
                 height += 1;
@@ -371,12 +368,28 @@ impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, r
 fn load_water_settings()->WaterSettings {
  let Ok(c)=std::fs::read_to_string("water_settings.cfg") else { return WaterSettings::default(); };
  let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
- if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) && (0.25..=4.0).contains(&v[2]) && (0.25..=4.0).contains(&v[3]) && (0.5..=3.0).contains(&v[4]) && (0.0..=3.0).contains(&v[5]) && (0.25..=4.0).contains(&v[6]) && (0.0..=3.0).contains(&v[7]) {
- WaterSettings { lake_rarity:v[0], river_rarity:v[1], river_width:v[2], river_length:v[3], distance:v[4], river_sinuosity:v[5], lake_size:v[6], lake_sinuosity:v[7] }
- } else if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) && (0.25..=4.0).contains(&v[2]) && (0.25..=4.0).contains(&v[3]) && (0.5..=3.0).contains(&v[4]) && (0.0..=3.0).contains(&v[5]) {
- WaterSettings { lake_rarity:v[0], river_rarity:v[1], river_width:v[2], river_length:v[3], distance:v[4], river_sinuosity:v[5], lake_size:1.0, lake_sinuosity:1.0 }
- } else { WaterSettings::default() }
+ let d=WaterSettings::default();
+ if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
+  return WaterSettings {
+   lake_rarity:v[0],river_rarity:v[1],
+   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
+   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
+   distance:if v[4]>0.0 {v[4]} else {d.distance},
+   river_sinuosity:v[5],lake_size:if v[6]>0.0 {v[6]} else {d.lake_size},
+   lake_sinuosity:v[7],
+  };
+ } else if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
+  return WaterSettings {
+   lake_rarity:v[0],river_rarity:v[1],
+   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
+   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
+   distance:if v[4]>0.0 {v[4]} else {d.distance},
+   river_sinuosity:v[5],lake_size:d.lake_size,lake_sinuosity:d.lake_sinuosity,
+  };
+ }
+ WaterSettings::default()
 }
+
 fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { std::fs::write("water_settings.cfg",format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
 
 #[derive(Clone, Copy)]
@@ -397,8 +410,7 @@ fn water_region_seed(rx: i32, ry: i32) -> u32 {
         ^ 0x51A7E123
 }
 
-// Lagos são elementos independentes: cada região decide deterministicamente
-// se terá um lago, sua posição e suas dimensões.
+// Lagos são elementos independentes: cada região decide deterministicamente// se terá um lago, sua posição e suas dimensões.
 fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)>{
     let seed=water_region_seed(rx,ry); let region_size=WATER_REGION_CELLS*settings.distance;
     if random01(seed)>settings.lake_rarity {
@@ -597,8 +609,7 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
         vertices: Vec::with_capacity(water_cells.len() * 4),
         indices: Vec::with_capacity(water_cells.len() * 6),
         texture: None,
-    };
-    let water_color = Color::from_rgba(48, 132, 176, 255);
+    };    let water_color = Color::from_rgba(48, 132, 176, 255);
     for &(gx, gy) in water_cells {
         let x0 = gx as f32 * ROCK_GRID;
         let x1 = x0 + ROCK_GRID;
@@ -797,8 +808,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         }
     }
     if is_key_pressed(KeyCode::Backspace) { fields[*focused].pop(); }
-    let save_rect = Rect::new(content_x, button_y, 150.0, 42.0);
-    let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 42.0);
+    let save_rect = Rect::new(content_x, button_y, 150.0, 42.0);    let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 42.0);
     draw_rectangle(save_rect.x, save_rect.y, save_rect.w, save_rect.h, Color::from_rgba(42, 125, 76, 255));
     draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 29.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
@@ -952,14 +962,9 @@ async fn main() {
                         if let Some(v) = parsed {
                             let valid = v.iter().all(|x| x.is_finite())
                                 && v[0] > 0.0 && v[1] > 0.0 && (0.0..=1.0).contains(&v[2])
-                                && v[3] > 0.0 && v[3] <= 10000.0
-                                && (0.5..=2.5).contains(&v[4]) && (0.5..=3.0).contains(&v[5])
-                                && (0.0..=1.0).contains(&v[6]) && (0.0..=2.0).contains(&v[7])
-                                && (0.0..=1.0).contains(&v[8])
-                                && (0.0..=30.0).contains(&v[9]) && (0.0001..=0.05).contains(&v[10])
-                                && (0.0..=1.0).contains(&v[11]) && (0.0..=1.0).contains(&v[12])
-                                && (0.0..=1.0).contains(&v[13]) && (1.0..=8.0).contains(&v[14])
-                                && v[11] + v[12] + v[13] > 0.0;
+                                && v[3] > 0.0 && v[4] > 0.0 && v[5] > 0.0
+                                && (0.0..=1.0).contains(&v[6]) && (0.0..=1.0).contains(&v[8])
+                                && v[10] > 0.0 && v[11] + v[12] + v[13] != 0.0;
                             if valid {
                                 let updated = GenerationSettings {
                                     broad:v[0], detail:v[1], island_threshold:v[2], rock_height:v[3],
@@ -982,7 +987,7 @@ async fn main() {
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
-                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&(0.25..=4.0).contains(&v[2])&&(0.25..=4.0).contains(&v[3])&&(0.5..=3.0).contains(&v[4])&&(0.0..=3.0).contains(&v[5]);
+                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
                                 match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
@@ -993,12 +998,10 @@ async fn main() {
                             draft_fields[6].parse().ok()?, draft_fields[7].parse().ok()?,
                         ]))();
                         if let Some(v) = parsed {
-                            if v.iter().all(|x| x.is_finite()) && v[0] > 0.0 && v[0] <= 10000.0
-                                && v[1] > 0.0 && v[1] <= 10.0 && v[2] > v[1] && v[2] <= 10.0
-                                && v[3] > 0.0 && v[3] <= 10.0 {
+                            if v.iter().all(|x| x.is_finite()) && v[0] > 0.0
+                                && v[1] > 0.0 && v[2] > v[1] && v[3] > 0.0 {
                                 let updated = CameraSettings { move_speed:v[0], min_zoom:v[1], max_zoom:v[2], zoom_step:v[3] };
-                                match save_settings(&settings, &updated) {
-                                    Ok(()) => {
+                                match save_settings(&settings, &updated) {                                    Ok(()) => {
                                         camera_settings = updated;
                                         zoom = zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
                                         target_zoom = target_zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
