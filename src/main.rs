@@ -406,12 +406,12 @@ fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
-    let radius_x=(8.0+random01(seed.wrapping_add(37))*11.0)*settings.width;
-    let radius_y=(7.0+random01(seed.wrapping_add(53))*10.0)*settings.height;
+    let radius_x=(8.0+random01(seed.wrapping_add(37))*11.0)*settings.river_width;
+    let radius_y=(7.0+random01(seed.wrapping_add(53))*10.0)*settings.river_length;
     Some((center, radius_x, radius_y))
 }
 
-fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32) -> bool {
+fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32, sinuosity: f32) -> bool {
     let dx = (gx as f32 + 0.5 - center.x) / radius_x;
     let dy = (gy as f32 + 0.5 - center.y) / radius_y;
     let distance = (dx * dx + dy * dy).sqrt();
@@ -425,7 +425,7 @@ fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32) -
         gx as f32 * 0.21 - center.x * 0.063,
         gy as f32 * 0.21 + center.y * 0.051,
     );
-    let edge = 1.0 + (broad_edge - 0.5) * 0.30 + (detail_edge - 0.5) * 0.12;
+    let edge = 1.0 + (broad_edge - 0.5) * (0.30 + sinuosity * 0.34) + (detail_edge - 0.5) * (0.12 + sinuosity * 0.20);
     distance <= edge
 }
 
@@ -462,7 +462,7 @@ fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
 
     let angle = random01(seed.wrapping_add(13)) * std::f32::consts::TAU;
     let direction = vec2(angle.cos(), angle.sin());
-    let mut end=start+direction*(180.0+random01(seed.wrapping_add(17))*180.0)*settings.height;
+    let mut end=start+direction*(180.0+random01(seed.wrapping_add(17))*180.0)*settings.river_length;
     let mut ends_in_lake = false;
 
     // Procura lagos na direção do fluxo. O primeiro encontrado vira destino.
@@ -484,9 +484,9 @@ fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
         end,
         direction: (end - start) / length,
         phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
-        meander:(10.0+random01(seed.wrapping_add(31))*20.0)*settings.sinuosity,
-        width_start:(if starts_in_lake{2.8}else{1.4})*settings.width,
-        width_end:(if ends_in_lake{3.8}else{2.0})*settings.width,
+        meander:(10.0+random01(seed.wrapping_add(31))*20.0)*settings.river_sinuosity,
+        width_start:(if starts_in_lake{2.8}else{1.4})*settings.river_width,
+        width_end:(if ends_in_lake{3.8}else{2.0})*settings.river_width,
         seed,
     })
 }
@@ -559,7 +559,7 @@ fn water_features_for_chunk(
     let mut rivers = Vec::new();
     // A busca acompanha o comprimento máximo dos rios para que a configuração
     // de altura/distância não crie falhas nas bordas dos chunks.
-    let river_margin = ((360.0 * settings.height + 90.0) / region_cells).ceil() as i32 + 1;
+    let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
     for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
         for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
             if let Some(route) = river_for_region(rx, ry, settings) {
@@ -575,9 +575,10 @@ fn is_water_shape_cell(
     gy: i32,
     lakes: &[(Vec2, f32, f32)],
     rivers: &[RiverRoute],
+    settings: &WaterSettings,
 ) -> bool {
     for &(center, radius_x, radius_y) in lakes {
-        if lake_contains(gx, gy, center, radius_x, radius_y) {
+        if lake_contains(gx, gy, center, radius_x, radius_y, settings.lake_sinuosity) {
             return true;
         }
     }
@@ -618,7 +619,7 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
             if !is_rock_cell(gx, gy, settings) {
-                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers) {
+                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
                     water_cells.push((gx, gy));
                 }
                 continue;
@@ -829,8 +830,8 @@ async fn main() {
         settings.region_scale.to_string(), settings.broad_weight.to_string(),
         settings.medium_weight.to_string(), settings.detail_weight.to_string(),
         settings.cellular_neighbors.to_string(),
-        water_settings.lake_rarity.to_string(),water_settings.river_rarity.to_string(),water_settings.width.to_string(),
-        water_settings.height.to_string(),water_settings.distance.to_string(),water_settings.sinuosity.to_string(),
+        water_settings.lake_rarity.to_string(),water_settings.river_rarity.to_string(),water_settings.river_width.to_string(),
+        water_settings.river_length.to_string(),water_settings.distance.to_string(),water_settings.river_sinuosity.to_string(), water_settings.lake_size.to_string(), water_settings.lake_sinuosity.to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
