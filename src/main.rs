@@ -371,7 +371,6 @@ struct RiverRoute {
     start: Vec2,
     end: Vec2,
     direction: Vec2,
-    length: f32,
     phase: f32,
     meander: f32,
     width_start: f32,
@@ -481,7 +480,6 @@ fn river_for_region(rx: i32, ry: i32) -> Option<RiverRoute> {
         start,
         end,
         direction: (end - start) / length,
-        length,
         phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
         meander: 5.0 + random01(seed.wrapping_add(31)) * 13.0,
         width_start: if starts_in_lake { 1.8 } else { 0.8 },
@@ -504,7 +502,6 @@ fn river_point(route: RiverRoute, t: f32) -> Vec2 {
 
 fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
-    let perpendicular = vec2(-route.direction.y, route.direction.x);
     let amplitude = route.meander * 1.22 + 4.0;
 
     // Rejeita rapidamente células fora da caixa do rio antes de medir a curva.
@@ -528,7 +525,6 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
         }
         previous = current;
     }
-    let _ = perpendicular;
     false
 }
 
@@ -549,8 +545,8 @@ fn is_water_shape_cell(gx: i32, gy: i32) -> bool {
 
     // Um rio pode atravessar até duas regiões além de sua nascente.
     // Consultar as mesmas regiões em qualquer chunk mantém os cursos contínuos.
-    for ry in (region_y - 2)..=(region_y + 2) {
-        for rx in (region_x - 2)..=(region_x + 2) {
+    for ry in (region_y - 3)..=(region_y + 3) {
+        for rx in (region_x - 3)..=(region_x + 3) {
             if let Some(route) = river_for_region(rx, ry) {
                 if river_contains(gx, gy, route) {
                     return true;
