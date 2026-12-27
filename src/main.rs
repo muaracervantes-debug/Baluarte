@@ -297,41 +297,40 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let x = gx as f32;
     let y = gy as f32;
 
-    // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
+    // Deformação em escala ampla para evitar faixas retas e contornos circulares.
     let warp_amount = settings.warp_amount * settings.irregularity;
-    let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
-    let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
+    let warp_x = (value_noise(x * 0.012 + 17.2, y * 0.012 - 8.4) - 0.5) * warp_amount;
+    let warp_y = (value_noise(x * 0.012 - 31.7, y * 0.012 + 12.6) - 0.5) * warp_amount;
     let wx = x + warp_x;
     let wy = y + warp_y;
 
     let broad_scale = (settings.broad * 0.22 / settings.mountain_size).clamp(0.003, 0.06);
     let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
-    let broad = value_noise(wx * broad_scale, wy * broad_scale);
-    let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
+
+    // Envelope continental: define grandes áreas onde os maciços podem existir.
+    let continental = value_noise(wx * broad_scale * 0.42 + 71.3, wy * broad_scale * 0.42 - 28.6);
+    let broad_local = value_noise(wx * broad_scale, wy * broad_scale);
+
+    // Ruído médio convertido em cristas sinuosas, que formam dorsais e ramificações.
+    let ridge_source = value_noise(wx * broad_scale * 1.65 + 43.1, wy * broad_scale * 1.65 - 19.7);
+    let ridges = 1.0 - (2.0 * ridge_source - 1.0).abs();
+    let medium = smoothstep(ridges.clamp(0.0, 1.0));
     let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
 
-    // Campo independente de concentração regional, em escala bem maior
-    // que as formações. Ele cria zonas abertas e zonas com mais rocha,
-    // sem impor espaçamento regular entre montanhas.
+    // Concentração regional cria zonas montanhosas e grandes áreas abertas.
     let region_scale = settings.region_scale / settings.mountain_spacing;
-    let concentration = value_noise(
-        x * region_scale + 137.4,
-        y * region_scale - 83.2,
-    );
-
-    // Em regiões pouco concentradas o limiar sobe; em regiões concentradas
-    // ele desce. A variação é limitada para preservar a identidade do ruído
-    // multiescala e seus contornos.
+    let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
     let regional_threshold = (
         settings.island_threshold + (0.5 - concentration) * settings.regional_concentration
     ).clamp(0.48, 0.88);
 
-    // A escala ampla define as massas; escalas menores recortam e variam
-    // as bordas sem transformar tudo em pequenos círculos.
+    // Broad define o maciço; Medium desenha cristas; Detail quebra as bordas.
+    let broad = continental * 0.58 + broad_local * 0.42;
     let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
     let terrain = broad * (settings.broad_weight / weight_sum)
         + medium * (settings.medium_weight / weight_sum)
         + detail * (settings.detail_weight / weight_sum);
+
     terrain >= regional_threshold
 }
 
