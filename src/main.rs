@@ -1,5 +1,5 @@
 use macroquad::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
 const DEFAULT_MIN_ZOOM: f32 = 0.05;
@@ -132,7 +132,6 @@ struct Rock {
 }
 
 struct Chunk {
-    rocks: Vec<Rock>,
     mesh: Mesh,
     water_mesh: Mesh,
 }
@@ -154,7 +153,14 @@ fn same_color(a: Color, b: Color) -> bool {
 
 // Greedy meshing por células: combina superfícies superiores adjacentes
 // somente quando possuem a mesma cor. As bordas individuais são preservadas.
-fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Mesh {
+fn build_chunk_mesh(
+    rocks: &[Rock],
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    rock_mask: &[bool],
+) -> Mesh {
+    const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     let cell_count = (CHUNK_CELLS * CHUNK_CELLS) as usize;
     let mut cells: Vec<Option<&Rock>> = vec![None; cell_count];
     for rock in rocks {
@@ -174,7 +180,6 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
         texture: None,
     };
 
-    // Mescla retângulos de células ocupadas e com cores idênticas.
     for y in 0..CHUNK_CELLS {
         for x in 0..CHUNK_CELLS {
             let index = (y * CHUNK_CELLS + x) as usize;
@@ -195,7 +200,8 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             'expand: while y + height < CHUNK_CELLS {
                 for dx in 0..width {
                     let next = ((y + height) * CHUNK_CELLS + x + dx) as usize;
-                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {                        break 'expand;
+                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
+                        break 'expand;
                     }
                 }
                 height += 1;
@@ -211,20 +217,20 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             let x1 = x0 + width as f32 * ROCK_GRID;
             let z0 = (chunk_y * CHUNK_CELLS + y) as f32 * ROCK_GRID;
             let z1 = z0 + height as f32 * ROCK_GRID;
-            let top = settings.rock_height;
             add_quad(&mut mesh, [
-                vec3(x0, top, z0), vec3(x0, top, z1),
-                vec3(x1, top, z1), vec3(x1, top, z0),
+                vec3(x0, settings.rock_height, z0), vec3(x0, settings.rock_height, z1),
+                vec3(x1, settings.rock_height, z1), vec3(x1, settings.rock_height, z0),
             ], color);
         }
     }
 
-    // Fecha os volumes com faces laterais somente onde não há outra pedra.
-    // A consulta inclui células vizinhas fora do chunk para evitar paredes internas
-    // artificiais nas fronteiras entre chunks.
+    // A máscara inclui uma borda de uma célula ao redor do chunk.
+    // Assim, as faces laterais consultam valores já calculados, sem refazer ruído.
     for rock in rocks {
         let gx = (rock.position.x / ROCK_GRID).floor() as i32;
         let gy = (rock.position.y / ROCK_GRID).floor() as i32;
+        let lx = gx - chunk_x * CHUNK_CELLS + 1;
+        let ly = gy - chunk_y * CHUNK_CELLS + 1;
         let x0 = gx as f32 * ROCK_GRID;
         let x1 = x0 + ROCK_GRID;
         let z0 = gy as f32 * ROCK_GRID;
@@ -233,20 +239,19 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
         let top = settings.rock_height;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
-        if !is_rock_cell(gx - 1, gy, settings) {
+        if !rock_mask[(ly * MASK_WIDTH + lx - 1) as usize] {
             add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
         }
-        if !is_rock_cell(gx + 1, gy, settings) {
+        if !rock_mask[(ly * MASK_WIDTH + lx + 1) as usize] {
             add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
         }
-        if !is_rock_cell(gx, gy - 1, settings) {
+        if !rock_mask[((ly - 1) * MASK_WIDTH + lx) as usize] {
             add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
         }
-        if !is_rock_cell(gx, gy + 1, settings) {
+        if !rock_mask[((ly + 1) * MASK_WIDTH + lx) as usize] {
             add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
         }
     }
-
     mesh
 }
 
@@ -686,14 +691,52 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
 }
 
 fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->Chunk{
+    const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
+    const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
     let mut rocks = Vec::new();
     let mut water_cells = Vec::new();
     let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x,chunk_y,water_settings);
+
+    // Calcula o campo-base uma vez por célula, incluindo margem para o
+    // autômato celular e para as faces nas bordas do chunk.
+    let mut base_mask = vec![false; BASE_WIDTH * BASE_WIDTH];
+    for my in 0..BASE_WIDTH {
+        for mx in 0..BASE_WIDTH {
+            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 2;
+            let gy = chunk_y * CHUNK_CELLS + my as i32 - 2;
+            base_mask[my * BASE_WIDTH + mx] = base_rock_cell(gx, gy, settings);
+        }
+    }
+
+    let mut rock_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
+    for my in 0..MASK_WIDTH {
+        for mx in 0..MASK_WIDTH {
+            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
+            let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
+            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
+            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
+            if nx * nx + ny * ny < 8.0 * 8.0 { continue; }
+
+            let mut neighbors = 0;
+            for oy in 0..3 {
+                for ox in 0..3 {
+                    if base_mask[(my + oy) * BASE_WIDTH + mx + ox] {
+                        neighbors += 1;
+                    }
+                }
+            }
+            let required = settings.cellular_neighbors + settings.small_group_frequency * 2.0;
+            let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
+            rock_mask[my * MASK_WIDTH + mx] = (neighbors as f32) >= required
+                || ((neighbors as f32) >= required - 1.0 && original);
+        }
+    }
+
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
-            if !is_rock_cell(gx, gy, settings) {
+            if !rock_mask[((ly + 1) as usize) * MASK_WIDTH + (lx + 1) as usize] {
                 if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
                     water_cells.push((gx, gy));
                 }
@@ -708,32 +751,50 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
             });
         }
     }
-    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings);
+    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     let water_mesh = build_water_mesh(&water_cells);
-    Chunk { rocks, mesh, water_mesh }
+    Chunk { mesh, water_mesh }
 }
 
+// Enfileira chunks novos e gera somente um por frame. Isso impede que uma
+// mudança grande de zoom bloqueie o loop principal por um lote inteiro.
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
     half_view_height: f32,
     chunks: &mut HashMap<(i32, i32), Chunk>,
+    pending: &mut VecDeque<(i32, i32)>,
+    queued: &mut HashSet<(i32, i32)>,
     settings:&GenerationSettings,
     water_settings:&WaterSettings,
 ) {
-    // Mantém somente os chunks que cobrem a área visível, sem margem extra.
     let min_x = ((camera_center.x - half_view_width) / CHUNK_SIZE).floor() as i32;
     let max_x = ((camera_center.x + half_view_width) / CHUNK_SIZE).floor() as i32;
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
     chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
+
     for y in min_y..=max_y {
         for x in min_x..=max_x {
-            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x,y,settings,water_settings));
+            let key = (x, y);
+            if !chunks.contains_key(&key) && queued.insert(key) {
+                pending.push_back(key);
+            }
         }
     }
+
+    // Descarta solicitações que ficaram fora da câmera antes de gastar CPU nelas.
+    while let Some((x, y)) = pending.pop_front() {
+        queued.remove(&(x, y));
+        if x < min_x || x > max_x || y < min_y || y > max_y || chunks.contains_key(&(x, y)) {
+            continue;
+        }
+        chunks.insert((x, y), generate_chunk(x, y, settings, water_settings));
+        break;
+    }
 }
+
 
 
 fn window_conf() -> Conf {
@@ -885,13 +946,15 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
 async fn main() {
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
+    let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
+    let mut queued_chunks: HashSet<(i32, i32)> = HashSet::new();
     let mut settings=load_generation_settings();
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings, &water_settings);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -932,7 +995,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -1039,6 +1102,7 @@ async fn main() {
                                     Ok(()) => {
                                         settings = updated;
                                         chunks.clear();
+                                        pending_chunks.clear(); queued_chunks.clear();
                                         update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
                                         menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
                                     }
@@ -1051,7 +1115,7 @@ async fn main() {
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
-                                match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
+                                match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();pending_chunks.clear();queued_chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
                         } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
                     } else {
@@ -1097,6 +1161,7 @@ async fn main() {
                                 draft_fields[17] = settings.detail_weight.to_string();
                                 draft_fields[18] = settings.cellular_neighbors.to_string();
                                 chunks.clear();
+                                pending_chunks.clear(); queued_chunks.clear();
                                 update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
