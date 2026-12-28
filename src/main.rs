@@ -1231,6 +1231,39 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     MenuAction::None
 }
 
+fn draw_performance_overlay(
+    fps: f32,
+    cpu_usage: f32,
+    memory_used_mb: f64,
+    memory_total_mb: f64,
+    camera_center: Vec2,
+    loaded_chunks: usize,
+) {
+    let left = 12.0;
+    let top = 12.0;
+    let line_height = 21.0;
+    let panel_width = 230.0;
+    let panel_height = line_height * 4.0 + 16.0;
+    draw_rectangle(left, top, panel_width, panel_height, Color::from_rgba(10, 14, 20, 190));
+    let values = [
+        format!("FPS: {:.0}", fps),
+        format!("CPU: {:.1}%", cpu_usage),
+        format!("GPU: N/D"),
+        format!("RAM: {:.0} / {:.0} MB", memory_used_mb, memory_total_mb),
+    ];
+    for (index, value) in values.iter().enumerate() {
+        draw_text(value, left + 10.0, top + 23.0 + index as f32 * line_height, 18.0, WHITE);
+    }
+
+    let right_width = 245.0;
+    let right_height = line_height * 2.0 + 16.0;
+    let right = screen_width() - right_width - 12.0;
+    draw_rectangle(right, top, right_width, right_height, Color::from_rgba(10, 14, 20, 190));
+    draw_text(&format!("Camera X: {:.1}", camera_center.x), right + 10.0, top + 23.0, 18.0, WHITE);
+    draw_text(&format!("Camera Y: {:.1}", camera_center.y), right + 10.0, top + 23.0 + line_height, 18.0, WHITE);
+    draw_text(&format!("Chunks carregados: {}", loaded_chunks), right + 10.0, top + 23.0 + line_height * 2.0, 18.0, WHITE);
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut camera_center = Vec2::ZERO;
@@ -1293,6 +1326,12 @@ async fn main() {
     let mut target_zoom = zoom;
     let mut paused = false;
     let mut show_grid = false;
+    let mut show_performance = false;
+    let mut system_info = sysinfo::System::new();
+    let mut last_system_refresh = Instant::now();
+    let mut cpu_usage = 0.0_f32;
+    let mut memory_used_mb = 0.0_f64;
+    let mut memory_total_mb = 0.0_f64;
     let mut draft_fields = [
         settings.broad.to_string(), settings.detail.to_string(),
         settings.island_threshold.to_string(), settings.rock_height.to_string(),
@@ -1315,7 +1354,7 @@ async fn main() {
     loop {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) { paused = !paused; }
-        if !paused && is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
+        if is_key_pressed(KeyCode::Tab) { show_performance = !show_performance; }
 
         let (_, wheel_y) = mouse_wheel();
         if !paused && wheel_y != 0.0 {
@@ -1422,6 +1461,24 @@ async fn main() {
         }
 
         set_default_camera();
+        if show_performance {
+            if last_system_refresh.elapsed() >= Duration::from_millis(500) {
+                system_info.refresh_cpu();
+                system_info.refresh_memory();
+                cpu_usage = system_info.global_cpu_info().cpu_usage();
+                memory_used_mb = system_info.used_memory() as f64 / 1_048_576.0;
+                memory_total_mb = system_info.total_memory() as f64 / 1_048_576.0;
+                last_system_refresh = Instant::now();
+            }
+            draw_performance_overlay(
+                1.0 / get_frame_time().max(0.0001),
+                cpu_usage,
+                memory_used_mb,
+                memory_total_mb,
+                camera_center,
+                chunks.len(),
+            );
+        }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status);
             match action {
