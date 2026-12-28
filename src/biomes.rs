@@ -49,6 +49,39 @@ pub enum Biome {
     Swamp = 4,
 }
 
+static ROCK_SIZE_BITS: [AtomicU32; 5] = [
+    AtomicU32::new(1.0f32.to_bits()), AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(1.0f32.to_bits()), AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(1.0f32.to_bits()),
+];
+static ROCK_FREQUENCY_BITS: [AtomicU32; 5] = [
+    AtomicU32::new(1.0f32.to_bits()), AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(1.0f32.to_bits()), AtomicU32::new(1.0f32.to_bits()),
+    AtomicU32::new(1.0f32.to_bits()),
+];
+
+/// Multiplicadores individuais das formações rochosas por bioma.
+pub fn set_biome_rock_size(biome: Biome, value: f32) {
+    if value.is_finite() && value > 0.0 {
+        ROCK_SIZE_BITS[biome as usize].store(value.clamp(0.1, 5.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub fn biome_rock_size(biome: Biome) -> f32 {
+    f32::from_bits(ROCK_SIZE_BITS[biome as usize].load(Ordering::Relaxed))
+}
+
+/// Frequência/densidade das formações rochosas por bioma.
+pub fn set_biome_rock_frequency(biome: Biome, value: f32) {
+    if value.is_finite() {
+        ROCK_FREQUENCY_BITS[biome as usize].store(value.clamp(0.0, 3.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub fn biome_rock_frequency(biome: Biome) -> f32 {
+    f32::from_bits(ROCK_FREQUENCY_BITS[biome as usize].load(Ordering::Relaxed))
+}
+
 /// Influência de cada bioma em uma posição do mundo.
 /// Os pesos são normalizados e sempre somam aproximadamente 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
