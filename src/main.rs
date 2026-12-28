@@ -773,7 +773,10 @@ fn update_loaded_chunks(
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
-    chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
+    // Mantém chunks recém-saídos da tela como cache para revisitas. O limite
+    // acompanha a área visível e reserva até 256 chunks adicionais.
+    let visible_count = ((max_x - min_x + 1) as usize)
+        .saturating_mul((max_y - min_y + 1) as usize);
 
     for y in min_y..=max_y {
         for x in min_x..=max_x {
@@ -792,6 +795,24 @@ fn update_loaded_chunks(
         }
         chunks.insert((x, y), generate_chunk(x, y, settings, water_settings));
         break;
+    }
+
+    // Se o cache exceder o orçamento, remove primeiro os chunks mais distantes
+    // que não pertencem à área visível atual.
+    let retained_limit = visible_count.saturating_add(256);
+    if chunks.len() > retained_limit {
+        let mut evict: Vec<((i32, i32), f32)> = chunks.keys()
+            .filter(|&&(x, y)| x < min_x || x > max_x || y < min_y || y > max_y)
+            .map(|&(x, y)| {
+                let center = vec2((x as f32 + 0.5) * CHUNK_SIZE, (y as f32 + 0.5) * CHUNK_SIZE);
+                ((x, y), center.distance_squared(camera_center))
+            })
+            .collect();
+        evict.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let excess = chunks.len() - retained_limit;
+        for (key, _) in evict.into_iter().take(excess) {
+            chunks.remove(&key);
+        }
     }
 }
 
