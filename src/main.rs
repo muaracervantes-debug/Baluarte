@@ -824,25 +824,26 @@ fn build_lod_rock_mesh(
     settings: &GenerationSettings,
     stride: i32,
 ) -> CpuMesh {
-    let mut colors_by_block: HashMap<(i32, i32), Vec<Color>> = HashMap::new();
+    // Acumula as cores diretamente por bloco. A versão anterior criava
+    // um Vec<Color> para cada bloco, gerando muitas alocações pequenas em
+    // cada chunk e repetindo isso separadamente para os dois níveis de LOD.
+    let mut color_sums: HashMap<(i32, i32), (f32, f32, f32, usize)> = HashMap::new();
     for rock in rocks {
         let gx = (rock.position.x / ROCK_GRID).floor() as i32 - chunk_x * CHUNK_CELLS;
         let gy = (rock.position.y / ROCK_GRID).floor() as i32 - chunk_y * CHUNK_CELLS;
-        colors_by_block.entry((gx / stride, gy / stride)).or_default().push(rock.color);
+        let sums = color_sums.entry((gx / stride, gy / stride)).or_insert((0.0, 0.0, 0.0, 0));
+        sums.0 += rock.color.r;
+        sums.1 += rock.color.g;
+        sums.2 += rock.color.b;
+        sums.3 += 1;
     }
 
     let minimum_cells = (stride * stride + 1) / 2;
-    let mut blocks = HashMap::new();
-    for (key, colors) in colors_by_block {
-        if colors.len() < minimum_cells as usize { continue; }
-        let count = colors.len() as f32;
-        let color = Color::new(
-            colors.iter().map(|c| c.r).sum::<f32>() / count,
-            colors.iter().map(|c| c.g).sum::<f32>() / count,
-            colors.iter().map(|c| c.b).sum::<f32>() / count,
-            1.0,
-        );
-        blocks.insert(key, color);
+    let mut blocks = HashMap::with_capacity(color_sums.len());
+    for (key, (red, green, blue, count)) in color_sums {
+        if count < minimum_cells as usize { continue; }
+        let count = count as f32;
+        blocks.insert(key, Color::new(red / count, green / count, blue / count, 1.0));
     }
 
     let mut mesh = CpuMesh {
