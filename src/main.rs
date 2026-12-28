@@ -827,13 +827,20 @@ fn water_region_seed(rx: i32, ry: i32) -> u32 {
 // Lagos são elementos independentes: cada região decide deterministicamente// se terá um lago, sua posição e suas dimensões.
 fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)>{
     let seed=water_region_seed(rx,ry); let region_size=WATER_REGION_CELLS*settings.distance;
-    if random01(seed)>settings.lake_rarity {
-        return None;
-    }
-
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
+    // Pântanos favorecem lagos; planícies e montanhas os tornam menos frequentes.
+    let biome = sample_biome_weights(center.x * ROCK_GRID, center.y * ROCK_GRID);
+    let biome_factor = 0.12 * biome.get(Biome::Plains)
+        + 0.55 * biome.get(Biome::Mountainous)
+        + 0.70 * biome.get(Biome::Woodland)
+        + 0.45 * biome.get(Biome::Stonefield)
+        + 1.80 * biome.get(Biome::Swamp);
+    let regional_chance = (settings.lake_rarity * biome_factor).clamp(0.0, 1.0);
+    if random01(seed)>regional_chance {
+        return None;
+    }
     // Distribuicao assimetrica: muitos lagos pequenos, alguns medios e poucos grandes.
     let size_roll = random01(seed.wrapping_add(31));
     let size_factor = 0.45 + size_roll * size_roll * 2.15;
@@ -884,11 +891,20 @@ fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
 // em um exutório independente. Tudo depende apenas das coordenadas da região.
 fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
     let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5); let region_size=WATER_REGION_CELLS*settings.distance;
-    if random01(seed)>settings.river_rarity {
+    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
+    // A frequência regional é ponderada pelo bioma, sem cortar rios nas
+    // fronteiras: cada curso continua sendo uma rota contínua entre regiões.
+    let biome_center = region_origin + vec2(region_size * 0.5, region_size * 0.5);
+    let biome = sample_biome_weights(biome_center.x * ROCK_GRID, biome_center.y * ROCK_GRID);
+    let biome_factor = 0.35 * biome.get(Biome::Plains)
+        + 0.90 * biome.get(Biome::Mountainous)
+        + 1.15 * biome.get(Biome::Woodland)
+        + 0.45 * biome.get(Biome::Stonefield)
+        + 1.80 * biome.get(Biome::Swamp);
+    let regional_chance = (settings.river_rarity * biome_factor).clamp(0.0, 1.0);
+    if random01(seed)>regional_chance {
         return None;
     }
-
-    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let source_lake=lake_for_region(rx,ry,settings);
     let starts_in_lake = source_lake.is_some() && random01(seed.wrapping_add(3)) > 0.30;
     let start = if starts_in_lake {
