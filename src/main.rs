@@ -1234,7 +1234,7 @@ fn generate_chunk(
 // deixar a thread principal responsável pelo trabalho procedural.
 const CHUNK_WORKERS: usize = 2;
 const MAX_CHUNKS_IN_FLIGHT: usize = 8;
-const MAX_CHUNKS_LOADED_PER_FRAME: usize = 4;
+const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
