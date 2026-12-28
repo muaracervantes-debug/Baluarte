@@ -1394,6 +1394,7 @@ fn draw_performance_overlay(
     memory_total_mb: f64,
     camera_center: Vec2,
     loaded_chunks: usize,
+    zoom: f32,
 ) {
     let left = 12.0;
     let top = 12.0;
@@ -1418,12 +1419,13 @@ fn draw_performance_overlay(
     }
 
     let right_width = 245.0;
-    let right_height = line_height * 2.0 + 16.0;
+    let right_height = line_height * 3.0 + 16.0;
     let right = screen_width() - right_width - 12.0;
     draw_rectangle(right, top, right_width, right_height, Color::from_rgba(10, 14, 20, 190));
     draw_text(&format!("Camera X: {:.1}", camera_center.x), right + 10.0, top + 23.0, 18.0, WHITE);
     draw_text(&format!("Camera Y: {:.1}", camera_center.y), right + 10.0, top + 23.0 + line_height, 18.0, WHITE);
     draw_text(&format!("Chunks carregados: {}", loaded_chunks), right + 10.0, top + 23.0 + line_height * 2.0, 18.0, WHITE);
+    draw_text(&format!("Zoom: {:.2}x", zoom), right + 10.0, top + 23.0 + line_height * 3.0, 18.0, WHITE);
 }
 
 #[macroquad::main(window_conf)]
@@ -1643,6 +1645,7 @@ async fn main() {
                 memory_total_mb,
                 camera_center,
                 chunks.len(),
+                zoom,
             );
         }
         if paused {
