@@ -6,6 +6,7 @@ description = "A 2D top-down game built with Rust"
 
 [dependencies]
 macroquad = "0.4"
+sysinfo = "0.30"
 
 [profile.release]
 opt-level = 3
