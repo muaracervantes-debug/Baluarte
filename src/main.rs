@@ -699,8 +699,11 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let stonefield_influence = biome.get(Biome::Stonefield);
     let swamp_influence = biome.get(Biome::Swamp);
 
-    let broad_scale = (settings.broad * 0.22 / settings.mountain_size)
-        .clamp(0.003, 0.09);
+    // Aumenta a frequência do ruído no bioma montanhoso para manter
+    // as formações menores, sem alterar a escala dos demais biomas.
+    let mountain_scale = 1.0 + 0.85 * mountain_influence;
+    let broad_scale = (settings.broad * 0.22 / settings.mountain_size
+        * mountain_scale).clamp(0.003, 0.09);
     let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
     let broad = value_noise(wx * broad_scale, wy * broad_scale);
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
@@ -1352,7 +1355,7 @@ fn generate_chunk(
             let stonefield = biome.get(Biome::Stonefield);
             let swamp = biome.get(Biome::Swamp);
             let biome_neighbor_adjustment =
-                -1.35 * mountain
+                0.20 * mountain
                 + 1.10 * plains
                 + 0.65 * woodland
                 + 0.85 * swamp
