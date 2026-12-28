@@ -136,6 +136,10 @@ struct Rock {
 struct Chunk {
     mesh: Mesh,
     water_mesh: Mesh,
+    medium_mesh: Mesh,
+    medium_water_mesh: Mesh,
+    far_mesh: Mesh,
+    far_water_mesh: Mesh,
     last_visible: Instant,
 }
 
@@ -153,6 +157,10 @@ impl CpuMesh {
 struct ChunkData {
     mesh: CpuMesh,
     water_mesh: CpuMesh,
+    medium_mesh: CpuMesh,
+    medium_water_mesh: CpuMesh,
+    far_mesh: CpuMesh,
+    far_water_mesh: CpuMesh,
 }
 
 struct ChunkGenerationTask {
@@ -172,7 +180,15 @@ struct GeneratedChunk {
 
 impl ChunkData {
     fn into_chunk(self) -> Chunk {
-        Chunk { mesh: self.mesh.into_mesh(), water_mesh: self.water_mesh.into_mesh(), last_visible: Instant::now() }
+        Chunk {
+            mesh: self.mesh.into_mesh(),
+            water_mesh: self.water_mesh.into_mesh(),
+            medium_mesh: self.medium_mesh.into_mesh(),
+            medium_water_mesh: self.medium_water_mesh.into_mesh(),
+            far_mesh: self.far_mesh.into_mesh(),
+            far_water_mesh: self.far_water_mesh.into_mesh(),
+            last_visible: Instant::now(),
+        }
     }
 }
 
@@ -728,6 +744,95 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> CpuMesh {
     mesh
 }
 
+// Malhas de menor detalhe: agrupam células em blocos maiores e eliminam
+// detalhes pequenos e faces internas que deixam de ser perceptíveis à distância.
+fn build_lod_rock_mesh(
+    rocks: &[Rock],
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    stride: i32,
+) -> CpuMesh {
+    let mut colors_by_block: HashMap<(i32, i32), Vec<Color>> = HashMap::new();
+    for rock in rocks {
+        let gx = (rock.position.x / ROCK_GRID).floor() as i32 - chunk_x * CHUNK_CELLS;
+        let gy = (rock.position.y / ROCK_GRID).floor() as i32 - chunk_y * CHUNK_CELLS;
+        colors_by_block.entry((gx / stride, gy / stride)).or_default().push(rock.color);
+    }
+
+    let minimum_cells = (stride * stride + 1) / 2;
+    let mut blocks = HashMap::new();
+    for (key, colors) in colors_by_block {
+        if colors.len() < minimum_cells as usize { continue; }
+        let count = colors.len() as f32;
+        let color = Color::new(
+            colors.iter().map(|c| c.r).sum::<f32>() / count,
+            colors.iter().map(|c| c.g).sum::<f32>() / count,
+            colors.iter().map(|c| c.b).sum::<f32>() / count,
+            1.0,
+        );
+        blocks.insert(key, color);
+    }
+
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(blocks.len() * 24),
+        indices: Vec::with_capacity(blocks.len() * 36),
+    };
+    for (&(bx, by), &color) in &blocks {
+        let x0 = (chunk_x * CHUNK_CELLS + bx * stride) as f32 * ROCK_GRID;
+        let x1 = x0 + stride as f32 * ROCK_GRID;
+        let z0 = (chunk_y * CHUNK_CELLS + by * stride) as f32 * ROCK_GRID;
+        let z1 = z0 + stride as f32 * ROCK_GRID;
+        let top = settings.rock_height;
+        add_quad(&mut mesh, [
+            vec3(x0, top, z0), vec3(x0, top, z1),
+            vec3(x1, top, z1), vec3(x1, top, z0),
+        ], color);
+
+        let side = Color::new(color.r * 0.62, color.g * 0.62, color.b * 0.62, color.a);
+        if !blocks.contains_key(&(bx - 1, by)) {
+            add_quad(&mut mesh, [vec3(x0, 0.0, z0), vec3(x0, 0.0, z1), vec3(x0, top, z1), vec3(x0, top, z0)], side);
+        }
+        if !blocks.contains_key(&(bx + 1, by)) {
+            add_quad(&mut mesh, [vec3(x1, 0.0, z1), vec3(x1, 0.0, z0), vec3(x1, top, z0), vec3(x1, top, z1)], side);
+        }
+        if !blocks.contains_key(&(bx, by - 1)) {
+            add_quad(&mut mesh, [vec3(x1, 0.0, z0), vec3(x0, 0.0, z0), vec3(x0, top, z0), vec3(x1, top, z0)], side);
+        }
+        if !blocks.contains_key(&(bx, by + 1)) {
+            add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+        }
+    }
+    mesh
+}
+
+fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, stride: i32) -> CpuMesh {
+    let mut counts: HashMap<(i32, i32), usize> = HashMap::new();
+    for &(gx, gy) in water_cells {
+        let lx = gx - chunk_x * CHUNK_CELLS;
+        let ly = gy - chunk_y * CHUNK_CELLS;
+        *counts.entry((lx / stride, ly / stride)).or_insert(0) += 1;
+    }
+    let minimum_cells = ((stride * stride + 1) / 2) as usize;
+    let water_color = Color::from_rgba(48, 132, 176, 255);
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(counts.len() * 4),
+        indices: Vec::with_capacity(counts.len() * 6),
+    };
+    for ((bx, by), count) in counts {
+        if count < minimum_cells { continue; }
+        let x0 = (chunk_x * CHUNK_CELLS + bx * stride) as f32 * ROCK_GRID;
+        let x1 = x0 + stride as f32 * ROCK_GRID;
+        let z0 = (chunk_y * CHUNK_CELLS + by * stride) as f32 * ROCK_GRID;
+        let z1 = z0 + stride as f32 * ROCK_GRID;
+        add_quad(&mut mesh, [
+            vec3(x0, WATER_SURFACE_HEIGHT, z0), vec3(x0, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z1), vec3(x1, WATER_SURFACE_HEIGHT, z0),
+        ], water_color);
+    }
+    mesh
+}
+
 fn generate_chunk(
     chunk_x: i32,
     chunk_y: i32,
@@ -800,7 +905,11 @@ fn generate_chunk(
     }
     let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     let water_mesh = build_water_mesh(&water_cells);
-    ChunkData { mesh, water_mesh }
+    let medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
+    let far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
+    ChunkData { mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração pesada roda em uma thread dedicada. A thread principal apenas
@@ -1192,13 +1301,24 @@ async fn main() {
             let top = chunk_y as f32 * CHUNK_SIZE;
             let visible = left + CHUNK_SIZE >= view_left && left <= view_right
                 && top + CHUNK_SIZE >= view_top && top <= view_bottom;
-            if visible && !chunk.mesh.indices.is_empty() {
-                draw_mesh(&chunk.mesh);
-            }
-            // A agua fica ligeiramente acima do solo e e desenhada depois
-            // das pedras para nao ser encoberta por superficies coplanares.
-            if visible && !chunk.water_mesh.indices.is_empty() {
-                draw_mesh(&chunk.water_mesh);
+            if visible {
+                // Perto: malha completa. Distância média: blocos 2x2.
+                // Longe: blocos 4x4, com bem menos geometria.
+                let (rock_mesh, water_mesh) = if zoom >= 0.45 {
+                    (&chunk.mesh, &chunk.water_mesh)
+                } else if zoom >= 0.18 {
+                    (&chunk.medium_mesh, &chunk.medium_water_mesh)
+                } else {
+                    (&chunk.far_mesh, &chunk.far_water_mesh)
+                };
+                if !rock_mesh.indices.is_empty() {
+                    draw_mesh(rock_mesh);
+                }
+                // A água continua presente nos três níveis, com malha simplificada
+                // nas distâncias média e longa.
+                if !water_mesh.indices.is_empty() {
+                    draw_mesh(water_mesh);
+                }
             }
         }
 
