@@ -291,7 +291,9 @@ struct Rock {
 }
 
 struct Chunk {
-    // Uma malha por nível de detalhe: terreno e água compartilham o mesmo draw call.
+    // O chão é independente das formações rochosas e recebe as cores dos biomas.
+    ground_mesh: Mesh,
+    // Uma malha por nível de detalhe: terreno elevado e água compartilham o mesmo draw call.
     mesh: Mesh,
     medium_mesh: Mesh,
     far_mesh: Mesh,
@@ -323,6 +325,7 @@ impl CpuMesh {
 }
 
 struct ChunkData {
+    ground_mesh: CpuMesh,
     mesh: CpuMesh,
     water_mesh: CpuMesh,
     medium_mesh: CpuMesh,
@@ -356,6 +359,7 @@ impl ChunkData {
         far_mesh.append(self.far_water_mesh);
 
         Chunk {
+            ground_mesh: self.ground_mesh.into_mesh(),
             mesh: near_mesh.into_mesh(),
             medium_mesh: medium_mesh.into_mesh(),
             far_mesh: far_mesh.into_mesh(),
@@ -365,14 +369,51 @@ impl ChunkData {
 }
 
 fn add_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], color: Color) {
+    add_colored_quad(mesh, corners, [color; 4]);
+}
+
+fn add_colored_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], colors: [Color; 4]) {
     let base = mesh.vertices.len() as u16;
     let edge_a = corners[1] - corners[0];
     let edge_b = corners[2] - corners[0];
     let face_normal = edge_a.cross(edge_b).normalize_or_zero();
-    for position in corners {
+    for (position, color) in corners.into_iter().zip(colors) {
         mesh.vertices.push(Vertex { position, uv: Vec2::ZERO, color: color.into(), normal: face_normal.extend(0.0) });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+// Chão contínuo em uma grade fina: as cores nos vértices são interpoladas
+// pela GPU, mantendo transições suaves entre biomas e entre chunks.
+fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
+    const SUBDIVISIONS: i32 = 16;
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity((SUBDIVISIONS * SUBDIVISIONS * 4) as usize),
+        indices: Vec::with_capacity((SUBDIVISIONS * SUBDIVISIONS * 6) as usize),
+    };
+    let cell_size = CHUNK_SIZE / SUBDIVISIONS as f32;
+    let left = chunk_x as f32 * CHUNK_SIZE;
+    let top = chunk_y as f32 * CHUNK_SIZE;
+
+    for y in 0..SUBDIVISIONS {
+        for x in 0..SUBDIVISIONS {
+            let x0 = left + x as f32 * cell_size;
+            let x1 = x0 + cell_size;
+            let z0 = top + y as f32 * cell_size;
+            let z1 = z0 + cell_size;
+            let colors = [
+                biome_ground_color(x0, z0, 96),
+                biome_ground_color(x0, z1, 96),
+                biome_ground_color(x1, z1, 96),
+                biome_ground_color(x1, z0, 96),
+            ];
+            add_colored_quad(&mut mesh, [
+                vec3(x0, -1.0, z0), vec3(x0, -1.0, z1),
+                vec3(x1, -1.0, z1), vec3(x1, -1.0, z0),
+            ], colors);
+        }
+    }
+    mesh
 }
 
 fn same_color(a: Color, b: Color) -> bool {
@@ -1157,21 +1198,20 @@ fn generate_chunk(
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
-            let world_x = (gx as f32 + 0.5) * ROCK_GRID;
-            let world_y = (gy as f32 + 0.5) * ROCK_GRID;
             rocks.push(Rock {
-                position: vec2(world_x, world_y),
-                color: biome_ground_color(world_x, world_y, shade),
+                position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
+                color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
             });
         }
     }
+    let ground_mesh = build_ground_mesh(chunk_x, chunk_y);
     let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     let water_mesh = build_water_mesh(&water_cells);
     let medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
     let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
     let far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
-    ChunkData { mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
+    ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração pesada roda em uma thread dedicada. A thread principal apenas
@@ -1632,12 +1672,6 @@ async fn main() {
 
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
-        draw_plane(
-            vec3(camera_center.x, -1.0, camera_center.y),
-            vec2(40000.0, 40000.0),
-            None,
-            Color::from_rgba(65, 125, 65, 255),
-        );
         // Culling pelo retângulo visível da câmera, não por distância ao jogador.
         // Como a câmera olha verticalmente para baixo, os limites no chão são
         // derivados do FOV, da altura da câmera e da proporção da janela.
@@ -1664,6 +1698,11 @@ async fn main() {
                 let visible = left + CHUNK_SIZE >= view_left && left <= view_right
                     && top + CHUNK_SIZE >= view_top && top <= view_bottom;
                 if !visible { continue; }
+
+                // O chão recebe as cores dos biomas independentemente das pedras.
+                if !chunk.ground_mesh.indices.is_empty() {
+                    draw_mesh(&chunk.ground_mesh);
+                }
 
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
