@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, Biome};
+use biomes::{sample_biome_weights, set_biome_size, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -1366,9 +1366,20 @@ fn window_conf() -> Conf {
 }
 
 
+fn load_biome_size() -> f32 {
+    std::fs::read_to_string("biome_settings.cfg").ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite() && (1.0..=5.0).contains(value))
+        .unwrap_or(2.0)
+}
+
+fn save_biome_size(size: f32) -> std::io::Result<()> {
+    std::fs::write("biome_settings.cfg", format!("{size:.2}\\n"))
+}
+
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 28], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1387,7 +1398,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água", "Debug"].iter().enumerate() {
+    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água", "Debug", "Biomas"].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == i;
         let hover = rect.contains(vec2(mx, my));
@@ -1403,8 +1414,8 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 90.0 } else { 54.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 1 } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1480,6 +1491,21 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
             if clicked&&rect.contains(vec2(mx,my)){*focused=index;}
         }
+    } else if *page == 4 {
+        draw_text("Biomas", content_x, 58.0, 30.0, WHITE);
+        draw_text("Ajuste o tamanho das regiões; valores maiores criam biomas mais extensos.", content_x, 88.0, 17.0, LIGHTGRAY);
+        let y = list_top;
+        let rect = Rect::new(input_x, y + 5.0, input_w, 42.0);
+        draw_text("Tamanho dos biomas", content_x, y + 23.0, 22.0, WHITE);
+        draw_text("Multiplicador de escala (1 = menor; 2 = duas vezes maior).", content_x, y + 51.0, 15.0, GRAY);
+        let hover = rect.contains(vec2(mx, my));
+        draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+            if *focused == 27 { Color::from_rgba(55, 76, 101, 255) }
+            else if hover { Color::from_rgba(55, 61, 72, 255) }
+            else { Color::from_rgba(39, 44, 54, 255) });
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, if *focused == 27 { SKYBLUE } else { GRAY });
+        draw_text(&fields[27], rect.x + 10.0, rect.y + 29.0, 22.0, WHITE);
+        if clicked && rect.contains(vec2(mx, my)) { *focused = 27; }
     } else {
         draw_text("Debug", content_x, 58.0, 30.0, WHITE);
         draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 88.0, 17.0, LIGHTGRAY);
@@ -1647,6 +1673,8 @@ async fn main() {
     let mut settings=load_generation_settings();
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
+    let mut biome_size = load_biome_size();
+    set_biome_size(biome_size);
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -1677,6 +1705,7 @@ async fn main() {
         settings.cellular_neighbors.to_string(),
         water_settings.lake_rarity.to_string(),water_settings.river_rarity.to_string(),water_settings.river_width.to_string(),
         water_settings.river_length.to_string(),water_settings.distance.to_string(),water_settings.river_sinuosity.to_string(), water_settings.lake_size.to_string(), water_settings.lake_sinuosity.to_string(),
+        load_biome_size().to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -1858,6 +1887,23 @@ async fn main() {
                                 }
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
+                    } else if selected_page == 4 {
+                        let parsed = draft_fields[27].parse::<f32>().ok();
+                        if let Some(value) = parsed.filter(|value| value.is_finite() && (1.0..=5.0).contains(value)) {
+                            match save_biome_size(value) {
+                                Ok(()) => {
+                                    biome_size = value;
+                                    set_biome_size(biome_size);
+                                    generation_epoch = generation_epoch.wrapping_add(1);
+                                    generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                    in_progress_chunks.clear();
+                                    chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                    update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
+                                    menu_status = "Tamanho dos biomas salvo; mundo regenerado.".to_owned();
+                                }
+                                Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
+                            }
+                        } else { menu_status = "Use um valor entre 1.0 e 5.0.".to_owned(); }
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
@@ -1925,6 +1971,22 @@ async fn main() {
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
                             Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
+                        }
+                    } else if selected_page == 4 {
+                        let default_size = 2.0;
+                        match save_biome_size(default_size) {
+                            Ok(()) => {
+                                biome_size = default_size;
+                                draft_fields[27] = biome_size.to_string();
+                                set_biome_size(biome_size);
+                                generation_epoch = generation_epoch.wrapping_add(1);
+                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                in_progress_chunks.clear();
+                                chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
+                                menu_status = "Tamanho padrao dos biomas restaurado.".to_owned();
+                            }
+                            Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
                         }
                     } else if selected_page==2 {
                         let defaults=WaterSettings::default();
