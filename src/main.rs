@@ -1,6 +1,7 @@
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
+use std::time::{Duration, Instant};
 
 const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
 const DEFAULT_MIN_ZOOM: f32 = 0.05;
@@ -135,6 +136,7 @@ struct Rock {
 struct Chunk {
     mesh: Mesh,
     water_mesh: Mesh,
+    last_visible: Instant,
 }
 
 struct CpuMesh {
@@ -170,7 +172,7 @@ struct GeneratedChunk {
 
 impl ChunkData {
     fn into_chunk(self) -> Chunk {
-        Chunk { mesh: self.mesh.into_mesh(), water_mesh: self.water_mesh.into_mesh() }
+        Chunk { mesh: self.mesh.into_mesh(), water_mesh: self.water_mesh.into_mesh(), last_visible: Instant::now() }
     }
 }
 
@@ -887,22 +889,19 @@ fn update_loaded_chunks(
         }
     }
 
-    // Cache de chunks visitados: mantém os visíveis e até 256 adicionais.
-    let retained_limit = visible_count.saturating_add(256);
-    if chunks.len() > retained_limit {
-        let mut evict: Vec<((i32, i32), f32)> = chunks.keys()
-            .filter(|&&(x, y)| x < min_x || x > max_x || y < min_y || y > max_y)
-            .map(|&(x, y)| {
-                let center = vec2((x as f32 + 0.5) * CHUNK_SIZE, (y as f32 + 0.5) * CHUNK_SIZE);
-                ((x, y), center.distance_squared(camera_center))
-            })
-            .collect();
-        evict.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let excess = chunks.len() - retained_limit;
-        for (key, _) in evict.into_iter().take(excess) {
-            chunks.remove(&key);
+    // Mantém chunks fora da tela em cache por alguns segundos para evitar
+    // regeneração imediata ao alternar o zoom ou retornar a uma região.
+    let now = Instant::now();
+    for (&(x, y), chunk) in chunks.iter_mut() {
+        let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+        if visible {
+            chunk.last_visible = now;
         }
     }
+    chunks.retain(|&(x, y), chunk| {
+        let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+        visible || now.duration_since(chunk.last_visible) < Duration::from_secs(5)
+    });
 }
 
 
