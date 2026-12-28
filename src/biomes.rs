@@ -1,6 +1,17 @@
 //! Distribuição procedural e transições contínuas dos biomas do Baluarte.
 //!
-//! As coordenadas recebidas por `sample_biome_weights` são coordenadas do mundo,
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static BIOME_SIZE_BITS: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
+
+/// Define o multiplicador do tamanho das regiões de bioma.
+pub fn set_biome_size(size: f32) {
+    if size.is_finite() && (1.0..=5.0).contains(&size) {
+        BIOME_SIZE_BITS.store(size.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// As coordenadas recebidas por `sample_biome_weights` são coordenadas do mundo,
 //! não coordenadas locais de chunk. Assim, a mesma posição sempre produz o mesmo
 //! resultado, independentemente da ordem em que os chunks forem gerados.
 
@@ -118,21 +129,23 @@ pub fn sample_biome_weights(world_x: f32, world_y: f32) -> BiomeWeights {
         return normalize([1.0, 0.0, 0.0, 0.0, 0.0]);
     }
 
-    // Distorção muito suave para evitar regiões com aparência de grade.
-    let warp_x = (value_noise(world_x * 0.00011 + 17.2, world_y * 0.00011 - 8.4, 0x1A2B3C4D) - 0.5) * 520.0;
-    let warp_y = (value_noise(world_x * 0.00011 - 31.7, world_y * 0.00011 + 12.6, 0x5E6F7788) - 0.5) * 520.0;
+    // Multiplicador maior reduz a frequência e amplia as regiões.
+    let size = f32::from_bits(BIOME_SIZE_BITS.load(Ordering::Relaxed)).clamp(1.0, 5.0);
+    let scale = 1.0 / size;
+    let warp_x = (value_noise(world_x * 0.00011 * scale + 17.2, world_y * 0.00011 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 520.0 * size;
+    let warp_y = (value_noise(world_x * 0.00011 * scale - 31.7, world_y * 0.00011 * scale + 12.6, 0x5E6F7788) - 0.5) * 520.0 * size;
     let x = world_x + warp_x;
     let y = world_y + warp_y;
 
     // Cada característica combina duas escalas para evitar manchas uniformes.
-    let mountain_field = value_noise(x * 0.00020 + 4.1, y * 0.00020 - 9.7, 0xA341316C) * 0.72
-        + value_noise(x * 0.00043 - 21.0, y * 0.00043 + 6.2, 0xC8013EA4) * 0.28;
-    let moisture_field = value_noise(x * 0.00017 - 42.0, y * 0.00017 + 18.0, 0xAD90777D) * 0.75
-        + value_noise(x * 0.00036 + 11.0, y * 0.00036 + 33.0, 0x7E95761E) * 0.25;
-    let woodland_field = value_noise(x * 0.00024 + 61.0, y * 0.00024 - 27.0, 0xB5297A4D) * 0.70
-        + value_noise(x * 0.00049 - 13.0, y * 0.00049 - 54.0, 0xD3A2646C) * 0.30;
-    let stone_field = value_noise(x * 0.00029 - 73.0, y * 0.00029 + 39.0, 0x9E3779B9) * 0.68
-        + value_noise(x * 0.00058 + 29.0, y * 0.00058 + 14.0, 0x85EBCA6B) * 0.32;
+    let mountain_field = value_noise(x * 0.00020 * scale + 4.1, y * 0.00020 * scale - 9.7, 0xA341316C) * 0.72
+        + value_noise(x * 0.00043 * scale - 21.0, y * 0.00043 * scale + 6.2, 0xC8013EA4) * 0.28;
+    let moisture_field = value_noise(x * 0.00017 * scale - 42.0, y * 0.00017 * scale + 18.0, 0xAD90777D) * 0.75
+        + value_noise(x * 0.00036 * scale + 11.0, y * 0.00036 * scale + 33.0, 0x7E95761E) * 0.25;
+    let woodland_field = value_noise(x * 0.00024 * scale + 61.0, y * 0.00024 * scale - 27.0, 0xB5297A4D) * 0.70
+        + value_noise(x * 0.00049 * scale - 13.0, y * 0.00049 * scale - 54.0, 0xD3A2646C) * 0.30;
+    let stone_field = value_noise(x * 0.00029 * scale - 73.0, y * 0.00029 * scale + 39.0, 0x9E3779B9) * 0.68
+        + value_noise(x * 0.00058 * scale + 29.0, y * 0.00058 * scale + 14.0, 0x85EBCA6B) * 0.32;
 
     let mountain = remap_band(mountain_field, 0.43, 0.72);
     let moisture = remap_band(moisture_field, 0.38, 0.70);
