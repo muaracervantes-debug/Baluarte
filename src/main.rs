@@ -1366,13 +1366,25 @@ async fn main() {
         let view_top = camera_center.y - half_view_height;
         let view_bottom = camera_center.y + half_view_height;
 
-        // Culling por chunk e uma chamada de desenho por malha visível.
-        for (&(chunk_x, chunk_y), chunk) in &chunks {
-            let left = chunk_x as f32 * CHUNK_SIZE;
-            let top = chunk_y as f32 * CHUNK_SIZE;
-            let visible = left + CHUNK_SIZE >= view_left && left <= view_right
-                && top + CHUNK_SIZE >= view_top && top <= view_bottom;
-            if visible {
+        // Calcula a faixa de chunks que pode cruzar a área visível.
+        // O chunk imediatamente anterior também é incluído para preservar
+        // a condição de interseção quando a câmera toca exatamente sua borda.
+        let min_chunk_x = ((view_left / CHUNK_SIZE).floor() as i32).saturating_sub(1);
+        let max_chunk_x = (view_right / CHUNK_SIZE).floor() as i32;
+        let min_chunk_y = ((view_top / CHUNK_SIZE).floor() as i32).saturating_sub(1);
+        let max_chunk_y = (view_bottom / CHUNK_SIZE).floor() as i32;
+
+        // Consulta somente os chunks da região visível, em vez de percorrer
+        // todo o HashMap, que também mantém chunks temporariamente em cache.
+        for chunk_y in min_chunk_y..=max_chunk_y {
+            for chunk_x in min_chunk_x..=max_chunk_x {
+                let Some(chunk) = chunks.get(&(chunk_x, chunk_y)) else { continue };
+                let left = chunk_x as f32 * CHUNK_SIZE;
+                let top = chunk_y as f32 * CHUNK_SIZE;
+                let visible = left + CHUNK_SIZE >= view_left && left <= view_right
+                    && top + CHUNK_SIZE >= view_top && top <= view_bottom;
+                if !visible { continue; }
+
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
                 let mesh = if zoom >= 0.45 {
