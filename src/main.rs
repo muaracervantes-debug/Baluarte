@@ -152,7 +152,14 @@ impl CpuMesh {
     }
 
     fn append(&mut self, other: CpuMesh) {
-        let base = self.vertices.len() as u16;
+        let base = u16::try_from(self.vertices.len())
+            .expect("Malha combinada excedeu o limite de índices u16");
+        assert!(
+            other.indices.iter().all(|index| index.checked_add(base).is_some()),
+            "Malha combinada excedeu o limite de índices u16"
+        );
+        self.vertices.reserve(other.vertices.len());
+        self.indices.reserve(other.indices.len());
         self.vertices.extend(other.vertices);
         self.indices.extend(other.indices.into_iter().map(|index| index + base));
     }
@@ -287,33 +294,60 @@ fn build_chunk_mesh(
         }
     }
 
+    // Coleta as faces laterais expostas e combina segmentos consecutivos
+    // coplanares com a mesma cor em um único retângulo.
     // A máscara inclui uma borda de uma célula ao redor do chunk.
-    // Assim, as faces laterais consultam valores já calculados, sem refazer ruído.
+    let mut side_faces: Vec<(u8, i32, i32, Color)> = Vec::with_capacity(rocks.len() * 2);
     for rock in rocks {
         let gx = (rock.position.x / ROCK_GRID).floor() as i32;
         let gy = (rock.position.y / ROCK_GRID).floor() as i32;
         let lx = gx - chunk_x * CHUNK_CELLS + 1;
         let ly = gy - chunk_y * CHUNK_CELLS + 1;
-        let x0 = gx as f32 * ROCK_GRID;
-        let x1 = x0 + ROCK_GRID;
-        let z0 = gy as f32 * ROCK_GRID;
-        let z1 = z0 + ROCK_GRID;
-        let bottom = 0.0;
-        let top = settings.rock_height;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
         if !rock_mask[ly as usize * MASK_WIDTH + (lx - 1) as usize] {
-            add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
+            side_faces.push((0, gx, gy, side));
         }
         if !rock_mask[ly as usize * MASK_WIDTH + (lx + 1) as usize] {
-            add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
+            side_faces.push((1, gx + 1, gy, side));
         }
         if !rock_mask[(ly - 1) as usize * MASK_WIDTH + lx as usize] {
-            add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
+            side_faces.push((2, gy, gx, side));
         }
         if !rock_mask[(ly + 1) as usize * MASK_WIDTH + lx as usize] {
-            add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
+            side_faces.push((3, gy + 1, gx, side));
         }
+    }
+
+    side_faces.sort_unstable_by_key(|(orientation, plane, segment, _)| (*orientation, *plane, *segment));
+    let mut face_index = 0;
+    while face_index < side_faces.len() {
+        let (orientation, plane, first_segment, color) = side_faces[face_index];
+        let mut end_segment = first_segment + 1;
+        face_index += 1;
+
+        while face_index < side_faces.len() {
+            let (next_orientation, next_plane, next_segment, next_color) = side_faces[face_index];
+            if next_orientation != orientation || next_plane != plane
+                || next_segment != end_segment || !same_color(next_color, color) {
+                break;
+            }
+            end_segment += 1;
+            face_index += 1;
+        }
+
+        let p = plane as f32 * ROCK_GRID;
+        let a = first_segment as f32 * ROCK_GRID;
+        let b = end_segment as f32 * ROCK_GRID;
+        let bottom = 0.0;
+        let top = settings.rock_height;
+        let quad = match orientation {
+            0 => [vec3(p,bottom,a), vec3(p,bottom,b), vec3(p,top,b), vec3(p,top,a)],
+            1 => [vec3(p,bottom,b), vec3(p,bottom,a), vec3(p,top,a), vec3(p,top,b)],
+            2 => [vec3(b,bottom,p), vec3(a,bottom,p), vec3(a,top,p), vec3(b,top,p)],
+            _ => [vec3(a,bottom,p), vec3(b,bottom,p), vec3(b,top,p), vec3(a,top,p)],
+        };
+        add_quad(&mut mesh, quad, color);
     }
     mesh
 }
