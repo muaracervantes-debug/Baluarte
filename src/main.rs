@@ -134,12 +134,10 @@ struct Rock {
 }
 
 struct Chunk {
+    // Uma malha por nível de detalhe: terreno e água compartilham o mesmo draw call.
     mesh: Mesh,
-    water_mesh: Mesh,
     medium_mesh: Mesh,
-    medium_water_mesh: Mesh,
     far_mesh: Mesh,
-    far_water_mesh: Mesh,
     last_visible: Instant,
 }
 
@@ -151,6 +149,12 @@ struct CpuMesh {
 impl CpuMesh {
     fn into_mesh(self) -> Mesh {
         Mesh { vertices: self.vertices, indices: self.indices, texture: None }
+    }
+
+    fn append(&mut self, other: CpuMesh) {
+        let base = self.vertices.len() as u16;
+        self.vertices.extend(other.vertices);
+        self.indices.extend(other.indices.into_iter().map(|index| index + base));
     }
 }
 
@@ -180,13 +184,17 @@ struct GeneratedChunk {
 
 impl ChunkData {
     fn into_chunk(self) -> Chunk {
+        let mut near_mesh = self.mesh;
+        near_mesh.append(self.water_mesh);
+        let mut medium_mesh = self.medium_mesh;
+        medium_mesh.append(self.medium_water_mesh);
+        let mut far_mesh = self.far_mesh;
+        far_mesh.append(self.far_water_mesh);
+
         Chunk {
-            mesh: self.mesh.into_mesh(),
-            water_mesh: self.water_mesh.into_mesh(),
-            medium_mesh: self.medium_mesh.into_mesh(),
-            medium_water_mesh: self.medium_water_mesh.into_mesh(),
-            far_mesh: self.far_mesh.into_mesh(),
-            far_water_mesh: self.far_water_mesh.into_mesh(),
+            mesh: near_mesh.into_mesh(),
+            medium_mesh: medium_mesh.into_mesh(),
+            far_mesh: far_mesh.into_mesh(),
             last_visible: Instant::now(),
         }
     }
@@ -1333,20 +1341,16 @@ async fn main() {
             if visible {
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
-                let (rock_mesh, water_mesh) = if zoom >= 0.45 {
-                    (&chunk.mesh, &chunk.water_mesh)
+                let mesh = if zoom >= 0.45 {
+                    &chunk.mesh
                 } else if zoom >= 0.18 {
-                    (&chunk.medium_mesh, &chunk.medium_water_mesh)
+                    &chunk.medium_mesh
                 } else {
-                    (&chunk.far_mesh, &chunk.far_water_mesh)
+                    &chunk.far_mesh
                 };
-                if !rock_mesh.indices.is_empty() {
-                    draw_mesh(rock_mesh);
-                }
-                // A água continua presente nos três níveis, com malha simplificada
-                // nas distâncias média e longa.
-                if !water_mesh.indices.is_empty() {
-                    draw_mesh(water_mesh);
+                // Terreno e água estão combinados em uma única malha por chunk.
+                if !mesh.indices.is_empty() {
+                    draw_mesh(mesh);
                 }
             }
         }
