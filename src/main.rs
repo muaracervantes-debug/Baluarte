@@ -1255,7 +1255,7 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1274,7 +1274,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água"].iter().enumerate() {
+    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água", "Debug"].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == i;
         let hover = rect.contains(vec2(mx, my));
@@ -1285,13 +1285,13 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused=match i{0=>0,1=>4,_=>19};
+            *focused=match i{0=>0,1=>4,2=>19,_=>0};
             *scroll = 0.0;
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else { 70.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else { 54.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1356,7 +1356,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
-    } else {
+    } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
         let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
@@ -1367,8 +1367,33 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
             if clicked&&rect.contains(vec2(mx,my)){*focused=index;}
         }
+    } else {
+        draw_text("Debug", content_x, 58.0, 30.0, WHITE);
+        draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 88.0, 17.0, LIGHTGRAY);
+        let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
+            "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual"];
+        let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
+            "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
+            "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
+            "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera."];
+        for i in 0..8 {
+            let y = list_top + i as f32 * row_height - *scroll;
+            if y < list_top || y + row_height > list_bottom { continue; }
+            draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 42.0, 15.0, GRAY);
+            let rect = Rect::new(input_x, y + 3.0, 42.0, 34.0);
+            let hover = rect.contains(vec2(mx, my));
+            draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+                if debug_options[i] { Color::from_rgba(42, 125, 76, 255) }
+                else if hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, GRAY);
+            draw_text(if debug_options[i] { "ON" } else { "OFF" }, rect.x + 7.0, rect.y + 24.0, 17.0, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) { debug_options[i] = !debug_options[i]; }
+        }
     }
 
+    if *page != 3 {
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
             fields[*focused].push(ch);
@@ -1383,6 +1408,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 14.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
+    }
     MenuAction::None
 }
 
@@ -1395,37 +1421,49 @@ fn draw_performance_overlay(
     camera_center: Vec2,
     loaded_chunks: usize,
     zoom: f32,
+    debug_options: &[bool; 8],
 ) {
     let left = 12.0;
     let top = 12.0;
     let line_height = 21.0;
-    let panel_width = 300.0;
-    let panel_height = line_height * 4.0 + 16.0;
-    draw_rectangle(left, top, panel_width, panel_height, Color::from_rgba(10, 14, 20, 190));
     let ram_percentage = if memory_total_mb > 0.0 {
         (memory_used_mb / memory_total_mb * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let values = [
+    } else { 0.0 };
+    let left_values = [
         format!("FPS: {:.0}", fps),
         format!("CPU: {:.1}%", cpu_usage),
         gpu_usage.map(|value| format!("GPU 3D: {:.1}%", value))
             .unwrap_or_else(|| "GPU 3D: N/D".to_owned()),
         format!("RAM: {:.1}% ({:.0}/{:.0} MB)", ram_percentage, memory_used_mb, memory_total_mb),
     ];
-    for (index, value) in values.iter().enumerate() {
-        draw_text(value, left + 10.0, top + 23.0 + index as f32 * line_height, 18.0, WHITE);
-    }
+    let right_values = [
+        format!("Camera X: {:.1}", camera_center.x),
+        format!("Camera Y: {:.1}", camera_center.y),
+        format!("Chunks carregados: {}", loaded_chunks),
+        format!("Zoom: {:.2}x", zoom),
+    ];
+    let left_visible: Vec<&String> = left_values.iter().enumerate()
+        .filter_map(|(i, value)| if debug_options[i] { Some(value) } else { None }).collect();
+    let right_visible: Vec<&String> = right_values.iter().enumerate()
+        .filter_map(|(i, value)| if debug_options[i + 4] { Some(value) } else { None }).collect();
 
-    let right_width = 245.0;
-    let right_height = line_height * 3.0 + 16.0;
-    let right = screen_width() - right_width - 12.0;
-    draw_rectangle(right, top, right_width, right_height, Color::from_rgba(10, 14, 20, 190));
-    draw_text(&format!("Camera X: {:.1}", camera_center.x), right + 10.0, top + 23.0, 18.0, WHITE);
-    draw_text(&format!("Camera Y: {:.1}", camera_center.y), right + 10.0, top + 23.0 + line_height, 18.0, WHITE);
-    draw_text(&format!("Chunks carregados: {}", loaded_chunks), right + 10.0, top + 23.0 + line_height * 2.0, 18.0, WHITE);
-    draw_text(&format!("Zoom: {:.2}x", zoom), right + 10.0, top + 23.0 + line_height * 3.0, 18.0, WHITE);
+    let panel_padding = 16.0;
+    if !left_visible.is_empty() {
+        let panel_height = line_height * left_visible.len() as f32 + panel_padding;
+        draw_rectangle(12.0, 12.0, 300.0, panel_height, Color::from_rgba(10, 14, 20, 190));
+        for (index, value) in left_visible.iter().enumerate() {
+            draw_text(value, 22.0, 35.0 + index as f32 * line_height, 18.0, WHITE);
+        }
+    }
+    if !right_visible.is_empty() {
+        let right_width = 245.0;
+        let panel_height = line_height * right_visible.len() as f32 + panel_padding;
+        let right = screen_width() - right_width - 12.0;
+        draw_rectangle(right, 12.0, right_width, panel_height, Color::from_rgba(10, 14, 20, 190));
+        for (index, value) in right_visible.iter().enumerate() {
+            draw_text(value, right + 10.0, 35.0 + index as f32 * line_height, 18.0, WHITE);
+        }
+    }
 }
 
 #[macroquad::main(window_conf)]
@@ -1491,6 +1529,7 @@ async fn main() {
     let mut paused = false;
     let mut show_grid = false;
     let mut show_performance = false;
+    let mut debug_options = [true; 8];
     let mut system_info = sysinfo::System::new();
     let mut gpu_counter = GpuUsageCounter::new();
     let mut gpu_usage = None;
@@ -1646,10 +1685,11 @@ async fn main() {
                 camera_center,
                 chunks.len(),
                 zoom,
+                &debug_options,
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
