@@ -1369,7 +1369,7 @@ fn window_conf() -> Conf {
 fn load_biome_size() -> f32 {
     std::fs::read_to_string("biome_settings.cfg").ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
-        .filter(|value| value.is_finite() && (1.0..=5.0).contains(value))
+        .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0)
 }
 
@@ -1497,7 +1497,7 @@ fn draw_dev_menu(fields: &mut [String; 28], focused: &mut usize, page: &mut usiz
         let y = list_top;
         let rect = Rect::new(input_x, y + 5.0, input_w, 42.0);
         draw_text("Tamanho dos biomas", content_x, y + 23.0, 22.0, WHITE);
-        draw_text("Multiplicador de escala (1 = menor; 2 = duas vezes maior).", content_x, y + 51.0, 15.0, GRAY);
+        draw_text("Multiplicador de escala; qualquer valor positivo.", content_x, y + 51.0, 15.0, GRAY);
         let hover = rect.contains(vec2(mx, my));
         draw_rectangle(rect.x, rect.y, rect.w, rect.h,
             if *focused == 27 { Color::from_rgba(55, 76, 101, 255) }
@@ -1889,7 +1889,7 @@ async fn main() {
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
                     } else if selected_page == 4 {
                         let parsed = draft_fields[27].parse::<f32>().ok();
-                        if let Some(value) = parsed.filter(|value| value.is_finite() && (1.0..=5.0).contains(value)) {
+                        if let Some(value) = parsed.filter(|value| value.is_finite() && *value > 0.0) {
                             match save_biome_size(value) {
                                 Ok(()) => {
                                     biome_size = value;
@@ -1903,7 +1903,7 @@ async fn main() {
                                 }
                                 Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
                             }
-                        } else { menu_status = "Use um valor entre 1.0 e 5.0.".to_owned(); }
+                        } else { menu_status = "Use qualquer valor positivo.".to_owned(); }
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
