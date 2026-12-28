@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, set_biome_size, Biome};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, scattered_stone_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -1190,7 +1190,7 @@ fn is_isolated_stone_candidate(gx: i32, gy: i32) -> bool {
         (gx as f32 + 0.5) * ROCK_GRID,
         (gy as f32 + 0.5) * ROCK_GRID,
     );
-    random01(scattered_stone_seed(gx, gy)) < 0.28 * biome.get(Biome::Stonefield)
+    random01(scattered_stone_seed(gx, gy)) < scattered_stone_density() * biome.get(Biome::Stonefield)
 }
 
 fn scattered_stone_priority(gx: i32, gy: i32) -> f32 {
@@ -1476,9 +1476,21 @@ fn save_biome_size(size: f32) -> std::io::Result<()> {
     std::fs::write("biome_settings.cfg", format!("{size:.2}\n"))
 }
 
+fn load_scattered_stone_density() -> f32 {
+    std::fs::read_to_string("stone_density.cfg").ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        .map(|value| value / 100.0)
+        .unwrap_or(0.08)
+}
+
+fn save_scattered_stone_density(density: f32) -> std::io::Result<()> {
+    std::fs::write("stone_density.cfg", format!("{:.1}\\n", density * 100.0))
+}
+
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 28], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 29], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1592,19 +1604,26 @@ fn draw_dev_menu(fields: &mut [String; 28], focused: &mut usize, page: &mut usiz
         }
     } else if *page == 4 {
         draw_text("Biomas", content_x, 58.0, 30.0, WHITE);
-        draw_text("Ajuste o tamanho das regiões; valores maiores criam biomas mais extensos.", content_x, 88.0, 17.0, LIGHTGRAY);
-        let y = list_top;
-        let rect = Rect::new(input_x, y + 5.0, input_w, 42.0);
-        draw_text("Tamanho dos biomas", content_x, y + 23.0, 22.0, WHITE);
-        draw_text("Multiplicador de escala; qualquer valor positivo.", content_x, y + 51.0, 15.0, GRAY);
-        let hover = rect.contains(vec2(mx, my));
-        draw_rectangle(rect.x, rect.y, rect.w, rect.h,
-            if *focused == 27 { Color::from_rgba(55, 76, 101, 255) }
-            else if hover { Color::from_rgba(55, 61, 72, 255) }
-            else { Color::from_rgba(39, 44, 54, 255) });
-        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, if *focused == 27 { SKYBLUE } else { GRAY });
-        draw_text(&fields[27], rect.x + 10.0, rect.y + 29.0, 22.0, WHITE);
-        if clicked && rect.contains(vec2(mx, my)) { *focused = 27; }
+        draw_text("Ajuste o tamanho das regioes e a quantidade de pedras isoladas.", content_x, 88.0, 17.0, LIGHTGRAY);
+        for (index, (label, description)) in [
+            ("Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
+            ("Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
+        ].iter().enumerate() {
+            let field_index = 27 + index;
+            let y = list_top + index as f32 * row_height;
+            let rect = Rect::new(input_x, y + 5.0, input_w, 42.0);
+            draw_text(label, content_x, y + 23.0, 22.0, WHITE);
+            draw_text(description, content_x, y + 51.0, 15.0, GRAY);
+            let hover = rect.contains(vec2(mx, my));
+            draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+                if *focused == field_index { Color::from_rgba(55, 76, 101, 255) }
+                else if hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
+                if *focused == field_index { SKYBLUE } else { GRAY });
+            draw_text(&fields[field_index], rect.x + 10.0, rect.y + 29.0, 22.0, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) { *focused = field_index; }
+        }
     } else {
         draw_text("Debug", content_x, 58.0, 30.0, WHITE);
         draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 88.0, 17.0, LIGHTGRAY);
@@ -1774,6 +1793,8 @@ async fn main() {
     let mut water_settings=load_water_settings();
     let mut biome_size = load_biome_size();
     set_biome_size(biome_size);
+    let mut stone_density = load_scattered_stone_density();
+    set_scattered_stone_density(stone_density);
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -1805,6 +1826,7 @@ async fn main() {
         water_settings.lake_rarity.to_string(),water_settings.river_rarity.to_string(),water_settings.river_width.to_string(),
         water_settings.river_length.to_string(),water_settings.distance.to_string(),water_settings.river_sinuosity.to_string(), water_settings.lake_size.to_string(), water_settings.lake_sinuosity.to_string(),
         load_biome_size().to_string(),
+        (load_scattered_stone_density() * 100.0).to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -1987,22 +2009,30 @@ async fn main() {
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
                     } else if selected_page == 4 {
-                        let parsed = draft_fields[27].parse::<f32>().ok();
-                        if let Some(value) = parsed.filter(|value| value.is_finite() && *value > 0.0) {
-                            match save_biome_size(value) {
-                                Ok(()) => {
-                                    biome_size = value;
-                                    set_biome_size(biome_size);
-                                    generation_epoch = generation_epoch.wrapping_add(1);
-                                    generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
-                                    in_progress_chunks.clear();
-                                    chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                    update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
-                                    menu_status = "Tamanho dos biomas salvo; mundo regenerado.".to_owned();
+                        let size = draft_fields[27].parse::<f32>().ok();
+                        let density_percent = draft_fields[28].parse::<f32>().ok();
+                        if let (Some(size), Some(density_percent)) = (size, density_percent) {
+                            if size.is_finite() && size > 0.0 && density_percent.is_finite()
+                                && (0.0..=100.0).contains(&density_percent)
+                            {
+                                let density = density_percent / 100.0;
+                                match save_biome_size(size).and_then(|_| save_scattered_stone_density(density)) {
+                                    Ok(()) => {
+                                        biome_size = size;
+                                        stone_density = density;
+                                        set_biome_size(biome_size);
+                                        set_scattered_stone_density(stone_density);
+                                        generation_epoch = generation_epoch.wrapping_add(1);
+                                        generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                        in_progress_chunks.clear();
+                                        chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
+                                        menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
+                                    }
+                                    Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
                                 }
-                                Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
-                            }
-                        } else { menu_status = "Use qualquer valor positivo.".to_owned(); }
+                            } else { menu_status = "Tamanho deve ser positivo; pedras entre 0 e 100.".to_owned(); }
+                        } else { menu_status = "Preencha os dois campos com numeros validos.".to_owned(); }
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
@@ -2073,17 +2103,21 @@ async fn main() {
                         }
                     } else if selected_page == 4 {
                         let default_size = 2.0;
-                        match save_biome_size(default_size) {
+                        let default_density = 0.08;
+                        match save_biome_size(default_size).and_then(|_| save_scattered_stone_density(default_density)) {
                             Ok(()) => {
                                 biome_size = default_size;
+                                stone_density = default_density;
                                 draft_fields[27] = biome_size.to_string();
+                                draft_fields[28] = (stone_density * 100.0).to_string();
                                 set_biome_size(biome_size);
+                                set_scattered_stone_density(stone_density);
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
                                 update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
-                                menu_status = "Tamanho padrao dos biomas restaurado.".to_owned();
+                                menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
                         }
