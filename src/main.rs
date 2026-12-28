@@ -922,10 +922,11 @@ async fn main() {
 
         let (_, wheel_y) = mouse_wheel();
         if !paused && wheel_y != 0.0 {
-            // Cada evento de scroll altera o zoom exatamente em 0.10, sem acelerar
-            // quando o sistema operacional envia valores maiores para a roda.
+            // A distancia completa entre zoom minimo e maximo e percorrida em cinco
+            // movimentos da roda, independentemente da amplitude do evento.
             let direction = wheel_y.signum();
-            target_zoom = (target_zoom + direction * 0.10)
+            let zoom_step = (camera_settings.max_zoom - camera_settings.min_zoom) / 5.0;
+            target_zoom = (target_zoom + direction * zoom_step)
                 .clamp(camera_settings.min_zoom, camera_settings.max_zoom);
         }
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
