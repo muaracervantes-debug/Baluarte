@@ -726,19 +726,48 @@ fn is_water_shape_cell(
     false
 }
 
+// Combina células de água adjacentes em retângulos maiores.
+// A superfície continua cobrindo exatamente as mesmas células, mas usa
+// menos vértices e índices do que um quad independente por célula.
 fn build_water_mesh(water_cells: &[(i32, i32)]) -> CpuMesh {
+    let mut remaining: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
     let mut mesh = CpuMesh {
-        vertices: Vec::with_capacity(water_cells.len() * 4),
-        indices: Vec::with_capacity(water_cells.len() * 6),
-    };    let water_color = Color::from_rgba(48, 132, 176, 255);
-    for &(gx, gy) in water_cells {
+        vertices: Vec::with_capacity(water_cells.len().min(256) * 4),
+        indices: Vec::with_capacity(water_cells.len().min(256) * 6),
+    };
+    let water_color = Color::from_rgba(48, 132, 176, 255);
+
+    while let Some(&(gx, gy)) = remaining.iter().next() {
+        let mut width = 1;
+        while remaining.contains(&(gx + width, gy)) {
+            width += 1;
+        }
+
+        let mut height = 1;
+        'expand: loop {
+            for dx in 0..width {
+                if !remaining.contains(&(gx + dx, gy + height)) {
+                    break 'expand;
+                }
+            }
+            height += 1;
+        }
+
+        for dy in 0..height {
+            for dx in 0..width {
+                remaining.remove(&(gx + dx, gy + dy));
+            }
+        }
+
         let x0 = gx as f32 * ROCK_GRID;
-        let x1 = x0 + ROCK_GRID;
+        let x1 = x0 + width as f32 * ROCK_GRID;
         let z0 = gy as f32 * ROCK_GRID;
-        let z1 = z0 + ROCK_GRID;
+        let z1 = z0 + height as f32 * ROCK_GRID;
         add_quad(&mut mesh, [
-            vec3(x0, WATER_SURFACE_HEIGHT, z0), vec3(x0, WATER_SURFACE_HEIGHT, z1),
-            vec3(x1, WATER_SURFACE_HEIGHT, z1), vec3(x1, WATER_SURFACE_HEIGHT, z0),
+            vec3(x0, WATER_SURFACE_HEIGHT, z0),
+            vec3(x0, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z0),
         ], water_color);
     }
     mesh
