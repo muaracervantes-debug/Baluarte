@@ -6,7 +6,7 @@ static BIOME_SIZE_BITS: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
 
 /// Define o multiplicador do tamanho das regiões de bioma.
 pub fn set_biome_size(size: f32) {
-    if size.is_finite() && (1.0..=5.0).contains(&size) {
+    if size.is_finite() && size > 0.0 {
         BIOME_SIZE_BITS.store(size.to_bits(), Ordering::Relaxed);
     }
 }
@@ -130,7 +130,7 @@ pub fn sample_biome_weights(world_x: f32, world_y: f32) -> BiomeWeights {
     }
 
     // Multiplicador maior reduz a frequência e amplia as regiões.
-    let size = f32::from_bits(BIOME_SIZE_BITS.load(Ordering::Relaxed)).clamp(1.0, 5.0);
+    let size = f32::from_bits(BIOME_SIZE_BITS.load(Ordering::Relaxed));
     let scale = 1.0 / size;
     let warp_x = (value_noise(world_x * 0.00011 * scale + 17.2, world_y * 0.00011 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 520.0 * size;
     let warp_y = (value_noise(world_x * 0.00011 * scale - 31.7, world_y * 0.00011 * scale + 12.6, 0x5E6F7788) - 0.5) * 520.0 * size;
