@@ -922,9 +922,11 @@ async fn main() {
 
         let (_, wheel_y) = mouse_wheel();
         if !paused && wheel_y != 0.0 {
-            // Cada movimento do scroll altera o zoom em um passo pequeno e previsível.
-            let steps = wheel_y.clamp(-3.0, 3.0);
-            target_zoom = (target_zoom + steps * camera_settings.zoom_step).clamp(camera_settings.min_zoom, camera_settings.max_zoom);
+            // Cada evento de scroll altera o zoom exatamente em 0.10, sem acelerar
+            // quando o sistema operacional envia valores maiores para a roda.
+            let direction = wheel_y.signum();
+            target_zoom = (target_zoom + direction * 0.10)
+                .clamp(camera_settings.min_zoom, camera_settings.max_zoom);
         }
         let zoom_blend = 1.0 - (-ZOOM_SMOOTHING * delta).exp();
         zoom += (target_zoom - zoom) * zoom_blend;
