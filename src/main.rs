@@ -689,9 +689,9 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let wx = x + warp_x;
     let wy = y + warp_y;
 
-    // O tamanho das formações também acompanha os biomas:
-    // montanhoso gera massas maiores; planícies, bosque e pântano,
-    // formações menores. Campo de pedra fica em uma escala intermediária.
+    // O tamanho das formações rochosas é independente do tamanho dos biomas.
+    // Os biomas controlam a quantidade de formações pelo limiar abaixo,
+    // mas não ampliam nem reduzem o tamanho físico das massas.
     let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
     let mountain_influence = biome.get(Biome::Mountainous);
     let plains_influence = biome.get(Biome::Plains);
@@ -699,14 +699,8 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let stonefield_influence = biome.get(Biome::Stonefield);
     let swamp_influence = biome.get(Biome::Swamp);
 
-    let formation_scale = 1.0
-        + 0.85 * plains_influence
-        + 0.45 * woodland_influence
-        + 0.50 * swamp_influence
-        - 0.48 * mountain_influence
-        + 0.12 * stonefield_influence;
-    let broad_scale = (settings.broad * 0.22 / settings.mountain_size
-        * formation_scale).clamp(0.003, 0.09);
+    let broad_scale = (settings.broad * 0.22 / settings.mountain_size)
+        .clamp(0.003, 0.09);
     let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
     let broad = value_noise(wx * broad_scale, wy * broad_scale);
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
