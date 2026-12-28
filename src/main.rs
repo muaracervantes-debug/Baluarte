@@ -420,27 +420,39 @@ fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
-    let radius_x=(8.0+random01(seed.wrapping_add(37))*11.0)*settings.lake_size;
-    let radius_y=(7.0+random01(seed.wrapping_add(53))*10.0)*settings.lake_size;
+    // Distribuicao assimetrica: muitos lagos pequenos, alguns medios e poucos grandes.
+    let size_roll = random01(seed.wrapping_add(31));
+    let size_factor = 0.45 + size_roll * size_roll * 2.15;
+    let radius_x = (7.0 + random01(seed.wrapping_add(37)) * 15.0) * size_factor * settings.lake_size;
+    let radius_y = (6.0 + random01(seed.wrapping_add(53)) * 13.0) * size_factor * settings.lake_size;
     Some((center, radius_x, radius_y))
 }
 
 fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32, sinuosity: f32) -> bool {
-    let dx = (gx as f32 + 0.5 - center.x) / radius_x;
-    let dy = (gy as f32 + 0.5 - center.y) / radius_y;
-    let distance = (dx * dx + dy * dy).sqrt();
+    let local_x = gx as f32 + 0.5 - center.x;
+    let local_y = gy as f32 + 0.5 - center.y;
 
-    // Duas escalas de ruído produzem margens irregulares sem fragmentar o lago.
+    // Distorcao espacial suave desloca a massa inteira do lago; nao cria
+    // apenas pequenas ondulacoes na borda de uma elipse.
+    let warp_scale = 0.035;
+    let warp_x = (value_noise(
+        local_x * warp_scale + center.x * 0.013,
+        local_y * warp_scale - center.y * 0.017,
+    ) - 0.5) * radius_x * (0.35 + sinuosity * 0.30);
+    let warp_y = (value_noise(
+        local_x * warp_scale - center.x * 0.019 + 41.0,
+        local_y * warp_scale + center.y * 0.011 - 23.0,
+    ) - 0.5) * radius_y * (0.35 + sinuosity * 0.30);
+    let dx = (local_x + warp_x) / radius_x;
+    let dy = (local_y + warp_y) / radius_y;
+
+    // Um campo de baixa frequencia cria enseadas e saliencias largas.
     let broad_edge = value_noise(
-        gx as f32 * 0.075 + center.x * 0.031,
-        gy as f32 * 0.075 - center.y * 0.027,
+        local_x * 0.045 + center.x * 0.009,
+        local_y * 0.045 - center.y * 0.012,
     );
-    let detail_edge = value_noise(
-        gx as f32 * 0.21 - center.x * 0.063,
-        gy as f32 * 0.21 + center.y * 0.051,
-    );
-    let edge = 1.0 + (broad_edge - 0.5) * (0.30 + sinuosity * 0.34) + (detail_edge - 0.5) * (0.12 + sinuosity * 0.20);
-    distance <= edge
+    let edge = 1.0 + (broad_edge - 0.5) * (0.42 + sinuosity * 0.38);
+    dx * dx + dy * dy <= edge * edge
 }
 
 fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -548,6 +560,37 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
 // Prepara os elementos hidrográficos uma única vez por chunk, em vez de
 // recalcular as mesmas regiões para cada célula. A margem cobre rios que
 // começam fora do chunk e atravessam sua área.
+fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
+    fn orientation(p: Vec2, q: Vec2, r: Vec2) -> f32 {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    }
+    let mut a0 = river_point(a, 0.0);
+    let mut b0 = river_point(b, 0.0);
+    for i in 1..=32 {
+        let a1 = river_point(a, i as f32 / 32.0);
+        let mut previous_b = b0;
+        for j in 1..=32 {
+            let b1 = river_point(b, j as f32 / 32.0);
+            let o1 = orientation(a0, a1, previous_b);
+            let o2 = orientation(a0, a1, b1);
+            let o3 = orientation(previous_b, b1, a0);
+            let o4 = orientation(previous_b, b1, a1);
+            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+                // Cruzamentos muito perto das pontas sao tratados como juncoes.
+                let ta = i as f32 / 32.0;
+                let tb = j as f32 / 32.0;
+                if (ta > 0.10 && ta < 0.90) || (tb > 0.10 && tb < 0.90) {
+                    return true;
+                }
+            }
+            previous_b = b1;
+        }
+        a0 = a1;
+        b0 = river_point(b, 0.0);
+    }
+    false
+}
+
 fn water_features_for_chunk(
     chunk_x: i32,
     chunk_y:i32,
@@ -570,15 +613,26 @@ fn water_features_for_chunk(
         }
     }
 
-    let mut rivers = Vec::new();
-    // A busca acompanha o comprimento máximo dos rios para que a configuração
-    // de altura/distância não crie falhas nas bordas dos chunks.
+    let mut candidates = Vec::new();
+    // A busca acompanha o comprimento dos rios para incluir cursos que
+    // atravessam o chunk mesmo quando nascem em regioes vizinhas.
     let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
     for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
         for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
             if let Some(route) = river_for_region(rx, ry, settings) {
-                rivers.push(route);
+                candidates.push(route);
             }
+        }
+    }
+
+    // Prioridade deterministica por semente: quando dois cursos se cruzariam,
+    // preserva-se um deles. Isso evita cruzamentos acidentais sem depender
+    // da ordem em que os chunks sao carregados.
+    candidates.sort_by_key(|route| route.seed);
+    let mut rivers: Vec<RiverRoute> = Vec::new();
+    for candidate in candidates {
+        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) {
+            rivers.push(candidate);
         }
     }
     (lakes, rivers)
