@@ -372,6 +372,45 @@ fn add_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], color: Color) {
     add_colored_quad(mesh, corners, [color; 4]);
 }
 
+// Adiciona um bloco fechado, usado na construção das árvores cúbicas.
+fn add_box(mesh: &mut CpuMesh, x: f32, z: f32, y: f32, width: f32, depth: f32, height: f32, color: Color) {
+    let x0 = x - width * 0.5;
+    let x1 = x + width * 0.5;
+    let z0 = z - depth * 0.5;
+    let z1 = z + depth * 0.5;
+    let y0 = y;
+    let y1 = y + height;
+    add_quad(mesh, [vec3(x0,y1,z0),vec3(x0,y1,z1),vec3(x1,y1,z1),vec3(x1,y1,z0)], color);
+    add_quad(mesh, [vec3(x0,y0,z1),vec3(x0,y1,z1),vec3(x1,y1,z1),vec3(x1,y0,z1)], color);
+    add_quad(mesh, [vec3(x1,y0,z0),vec3(x1,y1,z0),vec3(x0,y1,z0),vec3(x0,y0,z0)], color);
+    add_quad(mesh, [vec3(x0,y0,z0),vec3(x0,y1,z0),vec3(x0,y1,z1),vec3(x0,y0,z1)], color);
+    add_quad(mesh, [vec3(x1,y0,z1),vec3(x1,y1,z1),vec3(x1,y1,z0),vec3(x1,y0,z0)], color);
+    add_quad(mesh, [vec3(x0,y0,z0),vec3(x0,y0,z1),vec3(x1,y0,z1),vec3(x1,y0,z0)], color);
+}
+
+// Árvores são compostas por tronco e três copas em blocos, no mesmo estilo
+// geométrico do terreno. O LOD distante usa uma copa única para reduzir faces.
+fn build_tree_mesh(trees: &[(f32, f32, f32)], lod: u8) -> CpuMesh {
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(trees.len() * if lod == 0 { 120 } else { 36 }),
+        indices: Vec::with_capacity(trees.len() * if lod == 0 { 180 } else { 54 }),
+    };
+    for &(x, z, scale) in trees {
+        let trunk = Color::from_rgba(104, 72, 43, 255);
+        let foliage = Color::from_rgba(43, 112, 48, 255);
+        if lod == 0 {
+            add_box(&mut mesh, x, z, 0.0, 7.0*scale, 7.0*scale, 31.0*scale, trunk);
+            add_box(&mut mesh, x, z, 20.0*scale, 34.0*scale, 34.0*scale, 22.0*scale, foliage);
+            add_box(&mut mesh, x, z, 37.0*scale, 27.0*scale, 27.0*scale, 22.0*scale, foliage);
+            add_box(&mut mesh, x, z, 54.0*scale, 18.0*scale, 18.0*scale, 19.0*scale, foliage);
+        } else {
+            add_box(&mut mesh, x, z, 0.0, 6.0*scale, 6.0*scale, 27.0*scale, trunk);
+            add_box(&mut mesh, x, z, 22.0*scale, 30.0*scale, 30.0*scale, 42.0*scale, foliage);
+        }
+    }
+    mesh
+}
+
 fn add_colored_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], colors: [Color; 4]) {
     let base = mesh.vertices.len() as u16;
     let edge_a = corners[1] - corners[0];
@@ -1340,12 +1379,53 @@ fn generate_chunk(
             color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
         });
     }
+    // Árvores usam uma grade global de quatro células: a posição e a chance
+    // dependem apenas das coordenadas do mundo, mantendo bordas de chunks estáveis.
+    let water_lookup: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
+    let mut trees = Vec::new();
+    let start_gx = (chunk_x * CHUNK_CELLS).div_euclid(4) * 4;
+    let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(4) * 4;
+    for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(4) {
+        for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(4) {
+            let seed = (gx as u32).wrapping_mul(0x9E3779B9)
+                ^ (gy as u32).wrapping_mul(0x85EBCA6B) ^ 0x7AEE_2026;
+            let jitter_x = (random01(seed) - 0.5) * ROCK_GRID * 1.2;
+            let jitter_z = (random01(seed.wrapping_add(1)) - 0.5) * ROCK_GRID * 1.2;
+            let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
+            let z = (gy as f32 + 0.5) * ROCK_GRID + jitter_z;
+            let biome = sample_biome_weights(x, z);
+            let chance = biome.get(Biome::Woodland) * 0.62
+                + biome.get(Biome::Swamp) * 0.48
+                + biome.get(Biome::Plains) * 0.012
+                + biome.get(Biome::Mountainous) * 0.008
+                + biome.get(Biome::Stonefield) * 0.018;
+            let local_x = gx - chunk_x * CHUNK_CELLS + 1;
+            let local_y = gy - chunk_y * CHUNK_CELLS + 1;
+            let mut blocked = false;
+            for oy in -1..=1 {
+                for ox in -1..=1 {
+                    let index = ((local_y + oy) as usize) * MASK_WIDTH + (local_x + ox) as usize;
+                    if rock_mask[index] { blocked = true; }
+                }
+            }
+            if blocked || water_lookup.contains(&(gx, gy))
+                || random01(seed.wrapping_add(2)) >= chance {
+                continue;
+            }
+            let scale = 0.82 + random01(seed.wrapping_add(3)) * 0.42;
+            trees.push((x, z, scale));
+        }
+    }
+
     let ground_mesh = build_ground_mesh(chunk_x, chunk_y);
-    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
+    let mut mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
+    mesh.append(build_tree_mesh(&trees, 0));
     let water_mesh = build_water_mesh(&water_cells);
-    let medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    let mut medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    medium_mesh.append(build_tree_mesh(&trees, 1));
     let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
-    let far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    far_mesh.append(build_tree_mesh(&trees, 2));
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
     ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
