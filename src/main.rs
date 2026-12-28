@@ -1265,6 +1265,18 @@ fn generate_chunk(
         }
     }
 
+    // Pré-calcula candidatos também na borda do chunk para manter
+    // espaçamento determinístico sem repetir amostras de bioma por vizinho.
+    let mut stone_candidate_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
+    for my in 0..MASK_WIDTH {
+        for mx in 0..MASK_WIDTH {
+            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
+            let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
+            stone_candidate_mask[my * MASK_WIDTH + mx] =
+                is_isolated_stone_candidate(gx, gy);
+        }
+    }
+
     let mut scattered_stones = Vec::new();
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
@@ -1274,7 +1286,7 @@ fn generate_chunk(
             if !rock_mask[mask_index] {
                 if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
                     water_cells.push((gx, gy));
-                } else if is_isolated_stone_candidate(gx, gy) {
+                } else if stone_candidate_mask[mask_index] {
                     // Só aceita células sem montanhas vizinhas e elimina
                     // candidatos adjacentes para manter cada cubo isolado.
                     let mut touches_rock = false;
@@ -1291,7 +1303,7 @@ fn generate_chunk(
                             }
                             let nx = gx + ox;
                             let ny = gy + oy;
-                            if is_isolated_stone_candidate(nx, ny)
+                            if stone_candidate_mask[neighbor_index]
                                 && scattered_stone_priority(nx, ny) < own_priority
                             {
                                 beaten_by_neighbor = true;
