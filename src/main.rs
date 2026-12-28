@@ -803,7 +803,8 @@ fn generate_chunk(
 
 // A geração pesada roda em uma thread dedicada. A thread principal apenas
 // envia coordenadas/configurações e transforma os dados prontos em malhas GPU.
-const MAX_CHUNKS_IN_FLIGHT: usize = 8;
+const MAX_CHUNKS_IN_FLIGHT: usize = 6;
+const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -820,7 +821,8 @@ fn update_loaded_chunks(
 ) {
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
     // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
-    while let Ok(result) = completed_rx.try_recv() {
+    for _ in 0..MAX_CHUNKS_LOADED_PER_FRAME {
+        let Ok(result) = completed_rx.try_recv() else { break };
         if result.epoch == generation_epoch {
             in_progress.remove(&(result.x, result.y));
             chunks.insert((result.x, result.y), result.data.into_chunk());
