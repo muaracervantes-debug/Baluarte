@@ -1,5 +1,5 @@
-//! Distribuição procedural e transições contínuas dos biomas do Baluarte.
-//!
+// Distribuição procedural e transições contínuas dos biomas do Baluarte.
+//
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static BIOME_SIZE_BITS: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
@@ -11,9 +11,9 @@ pub fn set_biome_size(size: f32) {
     }
 }
 
-/// As coordenadas recebidas por `sample_biome_weights` são coordenadas do mundo,
-//! não coordenadas locais de chunk. Assim, a mesma posição sempre produz o mesmo
-//! resultado, independentemente da ordem em que os chunks forem gerados.
+// As coordenadas recebidas por `sample_biome_weights` são coordenadas do mundo,
+// não coordenadas locais de chunk. Assim, a mesma posição sempre produz o mesmo
+// resultado, independentemente da ordem em que os chunks forem gerados.
 
 /// Ordem estável dos cinco biomas usados pelo gerador.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
