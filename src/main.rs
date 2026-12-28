@@ -1,4 +1,6 @@
 use macroquad::prelude::*;
+mod biomes;
+use biomes::{sample_biome_weights, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -517,6 +519,37 @@ fn hash(mut n: u32) -> u32 {
 
 fn random01(seed: u32) -> f32 {
     hash(seed) as f32 / u32::MAX as f32
+}
+
+// Mistura as cores-base pelos pesos dos biomas usando coordenadas globais.
+// A variação de luminosidade mantém a textura visual que o terreno já possuía.
+fn biome_ground_color(world_x: f32, world_y: f32, shade: u8) -> Color {
+    let weights = sample_biome_weights(world_x, world_y);
+    let palettes = [
+        (Biome::Plains, Color::from_rgba(78, 137, 67, 255)),
+        (Biome::Mountainous, Color::from_rgba(65, 112, 59, 255)),
+        (Biome::Woodland, Color::from_rgba(72, 133, 61, 255)),
+        (Biome::Stonefield, Color::from_rgba(151, 143, 83, 255)),
+        (Biome::Swamp, Color::from_rgba(48, 91, 54, 255)),
+    ];
+
+    let mut red = 0.0;
+    let mut green = 0.0;
+    let mut blue = 0.0;
+    for (biome, color) in palettes {
+        let weight = weights.get(biome);
+        red += color.r * weight;
+        green += color.g * weight;
+        blue += color.b * weight;
+    }
+
+    let brightness = (shade as f32 / 96.0).clamp(0.82, 1.18);
+    Color::new(
+        (red * brightness).clamp(0.0, 1.0),
+        (green * brightness).clamp(0.0, 1.0),
+        (blue * brightness).clamp(0.0, 1.0),
+        1.0,
+    )
 }
 
 fn smoothstep(value: f32) -> f32 {
@@ -1124,9 +1157,11 @@ fn generate_chunk(
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
+            let world_x = (gx as f32 + 0.5) * ROCK_GRID;
+            let world_y = (gy as f32 + 0.5) * ROCK_GRID;
             rocks.push(Rock {
-                position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
-                color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
+                position: vec2(world_x, world_y),
+                color: biome_ground_color(world_x, world_y, shade),
             });
         }
     }
