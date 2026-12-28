@@ -1580,7 +1580,7 @@ fn load_tree_density() -> f32 {
 }
 
 fn save_tree_density(density: f32) -> std::io::Result<()> {
-    std::fs::write("tree_density.cfg", format!("{:.1}\\n", density * 100.0))
+    std::fs::write("tree_density.cfg", format!("{:.1}\n", density * 100.0))
 }
 
 enum MenuAction { None, Save, Reset }
