@@ -1383,10 +1383,12 @@ fn generate_chunk(
     // dependem apenas das coordenadas do mundo, mantendo bordas de chunks estáveis.
     let water_lookup: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
     let mut trees = Vec::new();
-    let start_gx = (chunk_x * CHUNK_CELLS).div_euclid(4) * 4;
-    let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(4) * 4;
-    for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(4) {
-        for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(4) {
+    // Uma árvore a cada 8 células no máximo, reduzindo bastante a densidade
+    // e mantendo a grade global alinhada entre chunks.
+    let start_gx = (chunk_x * CHUNK_CELLS).div_euclid(8) * 8;
+    let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(8) * 8;
+    for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(8) {
+        for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(8) {
             let seed = (gx as u32).wrapping_mul(0x9E3779B9)
                 ^ (gy as u32).wrapping_mul(0x85EBCA6B) ^ 0x7AEE_2026;
             let jitter_x = (random01(seed) - 0.5) * ROCK_GRID * 1.2;
@@ -1394,11 +1396,11 @@ fn generate_chunk(
             let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
             let z = (gy as f32 + 0.5) * ROCK_GRID + jitter_z;
             let biome = sample_biome_weights(x, z);
-            let chance = biome.get(Biome::Woodland) * 0.62
-                + biome.get(Biome::Swamp) * 0.48
-                + biome.get(Biome::Plains) * 0.012
-                + biome.get(Biome::Mountainous) * 0.008
-                + biome.get(Biome::Stonefield) * 0.018;
+            let chance = biome.get(Biome::Woodland) * 0.28
+                + biome.get(Biome::Swamp) * 0.20
+                + biome.get(Biome::Plains) * 0.001
+                + biome.get(Biome::Mountainous) * 0.001
+                + biome.get(Biome::Stonefield) * 0.002;
             let local_x = gx - chunk_x * CHUNK_CELLS + 1;
             let local_y = gy - chunk_y * CHUNK_CELLS + 1;
             let mut blocked = false;
