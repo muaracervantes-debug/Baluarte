@@ -595,7 +595,6 @@ fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
             previous_b = b1;
         }
         a0 = a1;
-        b0 = river_point(b, 0.0);
     }
     false
 }
