@@ -1374,7 +1374,7 @@ fn load_biome_size() -> f32 {
 }
 
 fn save_biome_size(size: f32) -> std::io::Result<()> {
-    std::fs::write("biome_settings.cfg", format!("{size:.2}\\n"))
+    std::fs::write("biome_settings.cfg", format!("{size:.2}\n"))
 }
 
 enum MenuAction { None, Save, Reset }
@@ -1409,7 +1409,7 @@ fn draw_dev_menu(fields: &mut [String; 28], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused=match i{0=>0,1=>4,2=>19,_=>0};
+            *focused=match i{0=>0,1=>4,2=>19,4=>27,_=>0};
             *scroll = 0.0;
         }
     }
