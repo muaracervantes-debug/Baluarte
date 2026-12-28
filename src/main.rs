@@ -1398,15 +1398,20 @@ fn draw_performance_overlay(
     let left = 12.0;
     let top = 12.0;
     let line_height = 21.0;
-    let panel_width = 230.0;
+    let panel_width = 300.0;
     let panel_height = line_height * 4.0 + 16.0;
     draw_rectangle(left, top, panel_width, panel_height, Color::from_rgba(10, 14, 20, 190));
+    let ram_percentage = if memory_total_mb > 0.0 {
+        (memory_used_mb / memory_total_mb * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
     let values = [
         format!("FPS: {:.0}", fps),
         format!("CPU: {:.1}%", cpu_usage),
         gpu_usage.map(|value| format!("GPU 3D: {:.1}%", value))
             .unwrap_or_else(|| "GPU 3D: N/D".to_owned()),
-        format!("RAM: {:.0} / {:.0} MB", memory_used_mb, memory_total_mb),
+        format!("RAM: {:.1}% ({:.0}/{:.0} MB)", ram_percentage, memory_used_mb, memory_total_mb),
     ];
     for (index, value) in values.iter().enumerate() {
         draw_text(value, left + 10.0, top + 23.0 + index as f32 * line_height, 18.0, WHITE);
