@@ -803,7 +803,7 @@ fn generate_chunk(
 
 // A geração pesada roda em uma thread dedicada. A thread principal apenas
 // envia coordenadas/configurações e transforma os dados prontos em malhas GPU.
-const MAX_CHUNKS_IN_FLIGHT: usize = 6;
+const MAX_CHUNKS_IN_FLIGHT: usize = 8;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
