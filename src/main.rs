@@ -3,6 +3,162 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+mod gpu_usage {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    type PdhStatus = u32;
+    type PdhQuery = *mut c_void;
+    type PdhCounter = *mut c_void;
+
+    #[repr(C)]
+    union CounterValueUnion {
+        long_value: i32,
+        large_value: i64,
+        double_value: f64,
+        ansi_string_value: *mut i8,
+        wide_string_value: *mut u16,
+    }
+
+    #[repr(C)]
+    struct CounterValue {
+        status: u32,
+        value: CounterValueUnion,
+    }
+
+    #[repr(C)]
+    struct CounterValueItemW {
+        name: *mut u16,
+        value: CounterValue,
+    }
+
+    #[link(name = "Pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(data_source: *const u16, user_data: usize, query: *mut PdhQuery) -> PdhStatus;
+        fn PdhAddEnglishCounterW(query: PdhQuery, path: *const u16, user_data: usize, counter: *mut PdhCounter) -> PdhStatus;
+        fn PdhCollectQueryData(query: PdhQuery) -> PdhStatus;
+        fn PdhGetFormattedCounterArrayW(
+            counter: PdhCounter,
+            format: u32,
+            buffer_size: *mut u32,
+            item_count: *mut u32,
+            items: *mut CounterValueItemW,
+        ) -> PdhStatus;
+        fn PdhCloseQuery(query: PdhQuery) -> PdhStatus;
+    }
+
+    const ERROR_SUCCESS: u32 = 0;
+    const PDH_MORE_DATA: u32 = 0x800007D2;
+    const PDH_FMT_DOUBLE: u32 = 0x00000200;
+
+    pub struct GpuUsageCounter {
+        query: PdhQuery,
+        counter: PdhCounter,
+    }
+
+    impl GpuUsageCounter {
+        pub fn new() -> Option<Self> {
+            let mut query = std::ptr::null_mut();
+            let mut counter = std::ptr::null_mut();
+            let path: Vec<u16> = "\\\\GPU Engine(*)\\Utilization Percentage"
+                .encode_utf16().chain(std::iter::once(0)).collect();
+
+            unsafe {
+                if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != ERROR_SUCCESS {
+                    return None;
+                }
+                if PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) != ERROR_SUCCESS {
+                    PdhCloseQuery(query);
+                    return None;
+                }
+                // A primeira coleta inicializa os valores do contador.
+                PdhCollectQueryData(query);
+            }
+
+            Some(Self { query, counter })
+        }
+
+        pub fn refresh(&mut self) -> Option<f32> {
+            unsafe {
+                if PdhCollectQueryData(self.query) != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let mut buffer_bytes = 0_u32;
+                let mut item_count = 0_u32;
+                let first = PdhGetFormattedCounterArrayW(
+                    self.counter, PDH_FMT_DOUBLE, &mut buffer_bytes, &mut item_count,
+                    std::ptr::null_mut(),
+                );
+                if first != PDH_MORE_DATA || buffer_bytes == 0 {
+                    return None;
+                }
+
+                // Vec<usize> garante alinhamento adequado para as estruturas PDH.
+                let words = (buffer_bytes as usize + size_of::<usize>() - 1) / size_of::<usize>();
+                let mut buffer = vec![0_usize; words];
+                let result = PdhGetFormattedCounterArrayW(
+                    self.counter, PDH_FMT_DOUBLE, &mut buffer_bytes, &mut item_count,
+                    buffer.as_mut_ptr().cast::<CounterValueItemW>(),
+                );
+                if result != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let items = std::slice::from_raw_parts(
+                    buffer.as_ptr().cast::<CounterValueItemW>(), item_count as usize,
+                );
+                let current_pid = std::process::id();
+                let mut total = 0.0_f64;
+                let mut found = false;
+
+                for item in items {
+                    if item.name.is_null() || item.value.status > 1 {
+                        continue;
+                    }
+                    let name = String::from_utf16_lossy({
+                        let mut length = 0;
+                        while *item.name.add(length) != 0 { length += 1; }
+                        std::slice::from_raw_parts(item.name, length)
+                    });
+                    let belongs_to_process = name.split('_').any(|part| {
+                        part.strip_prefix("pid_")
+                            .and_then(|value| value.parse::<u32>().ok())
+                            == Some(current_pid)
+                    });
+                    let is_3d_engine = name.to_ascii_lowercase().contains("engtype_3d");
+                    if belongs_to_process && is_3d_engine {
+                        total += item.value.value.double_value.max(0.0);
+                        found = true;
+                    }
+                }
+
+                if found { Some(total.min(100.0) as f32) } else { Some(0.0) }
+            }
+        }
+    }
+
+    impl Drop for GpuUsageCounter {
+        fn drop(&mut self) {
+            unsafe { PdhCloseQuery(self.query); }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+use gpu_usage::GpuUsageCounter;
+
+#[cfg(not(target_os = "windows"))]
+struct GpuUsageCounter;
+
+#[cfg(not(target_os = "windows"))]
+impl GpuUsageCounter {
+    fn new() -> Option<Self> { None }
+    fn refresh(&mut self) -> Option<f32> { None }
+}
+
+
 const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
 const DEFAULT_MIN_ZOOM: f32 = 0.05;
 const DEFAULT_MAX_ZOOM: f32 = 1.0;
@@ -1234,6 +1390,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
 fn draw_performance_overlay(
     fps: f32,
     cpu_usage: f32,
+    gpu_usage: Option<f32>,
     memory_used_mb: f64,
     memory_total_mb: f64,
     camera_center: Vec2,
@@ -1248,7 +1405,8 @@ fn draw_performance_overlay(
     let values = [
         format!("FPS: {:.0}", fps),
         format!("CPU: {:.1}%", cpu_usage),
-        format!("GPU: N/D"),
+        gpu_usage.map(|value| format!("GPU 3D: {:.1}%", value))
+            .unwrap_or_else(|| "GPU 3D: N/D".to_owned()),
         format!("RAM: {:.0} / {:.0} MB", memory_used_mb, memory_total_mb),
     ];
     for (index, value) in values.iter().enumerate() {
@@ -1328,6 +1486,8 @@ async fn main() {
     let mut show_grid = false;
     let mut show_performance = false;
     let mut system_info = sysinfo::System::new();
+    let mut gpu_counter = GpuUsageCounter::new();
+    let mut gpu_usage = None;
     let mut last_system_refresh = Instant::now();
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
@@ -1466,6 +1626,7 @@ async fn main() {
                 system_info.refresh_cpu();
                 system_info.refresh_memory();
                 cpu_usage = system_info.global_cpu_info().cpu_usage();
+                gpu_usage = gpu_counter.as_mut().and_then(GpuUsageCounter::refresh);
                 memory_used_mb = system_info.used_memory() as f64 / 1_048_576.0;
                 memory_total_mb = system_info.total_memory() as f64 / 1_048_576.0;
                 last_system_refresh = Instant::now();
@@ -1473,6 +1634,7 @@ async fn main() {
             draw_performance_overlay(
                 1.0 / get_frame_time().max(0.0001),
                 cpu_usage,
+                gpu_usage,
                 memory_used_mb,
                 memory_total_mb,
                 camera_center,
