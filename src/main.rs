@@ -1485,7 +1485,7 @@ fn load_scattered_stone_density() -> f32 {
 }
 
 fn save_scattered_stone_density(density: f32) -> std::io::Result<()> {
-    std::fs::write("stone_density.cfg", format!("{:.1}\\n", density * 100.0))
+    std::fs::write("stone_density.cfg", format!("{:.1}\n", density * 100.0))
 }
 
 enum MenuAction { None, Save, Reset }
@@ -1526,7 +1526,7 @@ fn draw_dev_menu(fields: &mut [String; 29], focused: &mut usize, page: &mut usiz
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 90.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 1 } else { 8 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 2 } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
