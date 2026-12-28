@@ -824,19 +824,66 @@ fn water_region_seed(rx: i32, ry: i32) -> u32 {
         ^ 0x51A7E123
 }
 
-// Lagos são elementos independentes: cada região decide deterministicamente// se terá um lago, sua posição e suas dimensões.
+// Calcula a influência média dos biomas em vários pontos da região. Isso evita
+// que uma única amostra no centro determine a distribuição de água de toda a área.
+fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_rivers: bool) -> f32 {
+    let region_size = WATER_REGION_CELLS * settings.distance;
+    let origin = vec2(rx as f32 * region_size, ry as f32 * region_size);
+    let offsets = [-0.35_f32, 0.0, 0.35];
+    let mut total = 0.0;
+    for oy in offsets {
+        for ox in offsets {
+            let point = origin + vec2(region_size * (0.5 + ox), region_size * (0.5 + oy));
+            let biome = sample_biome_weights(point.x * ROCK_GRID, point.y * ROCK_GRID);
+            total += if for_rivers {
+                0.35 * biome.get(Biome::Plains)
+                    + 0.90 * biome.get(Biome::Mountainous)
+                    + 1.15 * biome.get(Biome::Woodland)
+                    + 0.45 * biome.get(Biome::Stonefield)
+                    + 1.80 * biome.get(Biome::Swamp)
+            } else {
+                0.12 * biome.get(Biome::Plains)
+                    + 0.55 * biome.get(Biome::Mountainous)
+                    + 0.70 * biome.get(Biome::Woodland)
+                    + 0.45 * biome.get(Biome::Stonefield)
+                    + 1.80 * biome.get(Biome::Swamp)
+            };
+        }
+    }
+    total / 9.0
+}
+
+// Ajuste local suave: cursos d'água ficam mais largos em pântanos e mais
+// estreitos em planícies/campos de pedra, sem serem interrompidos nas bordas.
+fn local_water_shape_scale(gx: i32, gy: i32, for_rivers: bool) -> f32 {
+    let biome = sample_biome_weights(
+        (gx as f32 + 0.5) * ROCK_GRID,
+        (gy as f32 + 0.5) * ROCK_GRID,
+    );
+    if for_rivers {
+        0.55 * biome.get(Biome::Plains)
+            + 0.90 * biome.get(Biome::Mountainous)
+            + 1.05 * biome.get(Biome::Woodland)
+            + 0.65 * biome.get(Biome::Stonefield)
+            + 1.35 * biome.get(Biome::Swamp)
+    } else {
+        0.45 * biome.get(Biome::Plains)
+            + 0.70 * biome.get(Biome::Mountainous)
+            + 0.85 * biome.get(Biome::Woodland)
+            + 0.70 * biome.get(Biome::Stonefield)
+            + 1.45 * biome.get(Biome::Swamp)
+    }
+}
+
+// Lagos são elementos independentes: cada região decide deterministicamente
+// se terá um lago, sua posição e suas dimensões.
 fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)>{
     let seed=water_region_seed(rx,ry); let region_size=WATER_REGION_CELLS*settings.distance;
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
-    // Pântanos favorecem lagos; planícies e montanhas os tornam menos frequentes.
-    let biome = sample_biome_weights(center.x * ROCK_GRID, center.y * ROCK_GRID);
-    let biome_factor = 0.12 * biome.get(Biome::Plains)
-        + 0.55 * biome.get(Biome::Mountainous)
-        + 0.70 * biome.get(Biome::Woodland)
-        + 0.45 * biome.get(Biome::Stonefield)
-        + 1.80 * biome.get(Biome::Swamp);
+    // A frequência considera nove amostras, cobrindo a região e suas transições.
+    let biome_factor = regional_water_biome_factor(rx, ry, settings, false);
     let regional_chance = (settings.lake_rarity * biome_factor).clamp(0.0, 1.0);
     if random01(seed)>regional_chance {
         return None;
@@ -892,15 +939,9 @@ fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
 fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
     let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5); let region_size=WATER_REGION_CELLS*settings.distance;
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
-    // A frequência regional é ponderada pelo bioma, sem cortar rios nas
-    // fronteiras: cada curso continua sendo uma rota contínua entre regiões.
-    let biome_center = region_origin + vec2(region_size * 0.5, region_size * 0.5);
-    let biome = sample_biome_weights(biome_center.x * ROCK_GRID, biome_center.y * ROCK_GRID);
-    let biome_factor = 0.35 * biome.get(Biome::Plains)
-        + 0.90 * biome.get(Biome::Mountainous)
-        + 1.15 * biome.get(Biome::Woodland)
-        + 0.45 * biome.get(Biome::Stonefield)
-        + 1.80 * biome.get(Biome::Swamp);
+    // A média regional evita decisões baseadas somente no centro. A rota
+    // continua contínua; sua largura será ajustada suavemente em cada bioma.
+    let biome_factor = regional_water_biome_factor(rx, ry, settings, true);
     let regional_chance = (settings.river_rarity * biome_factor).clamp(0.0, 1.0);
     if random01(seed)>regional_chance {
         return None;
@@ -959,7 +1000,7 @@ fn river_point(route: RiverRoute, t: f32) -> Vec2 {
     )
 }
 
-fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
+fn river_contains(gx: i32, gy: i32, route: RiverRoute, biome_width_scale: f32) -> bool {
     let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
     let amplitude = route.meander * 1.22 + 4.0;
 
@@ -976,9 +1017,10 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     for step in 1..=20 {
         let t = step as f32 / 20.0;
         let current = river_point(route, t);
-        let width = route.width_start
+        let width = (route.width_start
             + (route.width_end - route.width_start) * t
-            + (random01(route.seed.wrapping_add(step * 19)) - 0.5) * 0.30;
+            + (random01(route.seed.wrapping_add(step * 19)) - 0.5) * 0.30)
+            * biome_width_scale;
         if segment_distance_squared(point, previous, current) <= width * width {
             return true;
         }
@@ -1084,12 +1126,14 @@ fn is_water_shape_cell(
     settings: &WaterSettings,
 ) -> bool {
     for &(center, radius_x, radius_y) in lakes {
-        if lake_contains(gx, gy, center, radius_x, radius_y, settings.lake_sinuosity) {
+        let lake_scale = local_water_shape_scale(gx, gy, false);
+        if lake_contains(gx, gy, center, radius_x * lake_scale, radius_y * lake_scale, settings.lake_sinuosity) {
             return true;
         }
     }
     for &route in rivers {
-        if river_contains(gx, gy, route) {
+        let river_scale = local_water_shape_scale(gx, gy, true);
+        if river_contains(gx, gy, route, river_scale) {
             return true;
         }
     }
