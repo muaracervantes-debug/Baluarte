@@ -1,5 +1,162 @@
 use macroquad::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+mod gpu_usage {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    type PdhStatus = u32;
+    type PdhQuery = *mut c_void;
+    type PdhCounter = *mut c_void;
+
+    #[repr(C)]
+    union CounterValueUnion {
+        long_value: i32,
+        large_value: i64,
+        double_value: f64,
+        ansi_string_value: *mut i8,
+        wide_string_value: *mut u16,
+    }
+
+    #[repr(C)]
+    struct CounterValue {
+        status: u32,
+        value: CounterValueUnion,
+    }
+
+    #[repr(C)]
+    struct CounterValueItemW {
+        name: *mut u16,
+        value: CounterValue,
+    }
+
+    #[link(name = "Pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(data_source: *const u16, user_data: usize, query: *mut PdhQuery) -> PdhStatus;
+        fn PdhAddEnglishCounterW(query: PdhQuery, path: *const u16, user_data: usize, counter: *mut PdhCounter) -> PdhStatus;
+        fn PdhCollectQueryData(query: PdhQuery) -> PdhStatus;
+        fn PdhGetFormattedCounterArrayW(
+            counter: PdhCounter,
+            format: u32,
+            buffer_size: *mut u32,
+            item_count: *mut u32,
+            items: *mut CounterValueItemW,
+        ) -> PdhStatus;
+        fn PdhCloseQuery(query: PdhQuery) -> PdhStatus;
+    }
+
+    const ERROR_SUCCESS: u32 = 0;
+    const PDH_MORE_DATA: u32 = 0x800007D2;
+    const PDH_FMT_DOUBLE: u32 = 0x00000200;
+
+    pub struct GpuUsageCounter {
+        query: PdhQuery,
+        counter: PdhCounter,
+    }
+
+    impl GpuUsageCounter {
+        pub fn new() -> Option<Self> {
+            let mut query = std::ptr::null_mut();
+            let mut counter = std::ptr::null_mut();
+            let path: Vec<u16> = "\\GPU Engine(*)\\Utilization Percentage"
+                .encode_utf16().chain(std::iter::once(0)).collect();
+
+            unsafe {
+                if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != ERROR_SUCCESS {
+                    return None;
+                }
+                if PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) != ERROR_SUCCESS {
+                    PdhCloseQuery(query);
+                    return None;
+                }
+                // A primeira coleta inicializa os valores do contador.
+                PdhCollectQueryData(query);
+            }
+
+            Some(Self { query, counter })
+        }
+
+        pub fn refresh(&mut self) -> Option<f32> {
+            unsafe {
+                if PdhCollectQueryData(self.query) != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let mut buffer_bytes = 0_u32;
+                let mut item_count = 0_u32;
+                let first = PdhGetFormattedCounterArrayW(
+                    self.counter, PDH_FMT_DOUBLE, &mut buffer_bytes, &mut item_count,
+                    std::ptr::null_mut(),
+                );
+                if first != PDH_MORE_DATA || buffer_bytes == 0 {
+                    return None;
+                }
+
+                // Vec<usize> garante alinhamento adequado para as estruturas PDH.
+                let words = (buffer_bytes as usize + size_of::<usize>() - 1) / size_of::<usize>();
+                let mut buffer = vec![0_usize; words];
+                let result = PdhGetFormattedCounterArrayW(
+                    self.counter, PDH_FMT_DOUBLE, &mut buffer_bytes, &mut item_count,
+                    buffer.as_mut_ptr().cast::<CounterValueItemW>(),
+                );
+                if result != ERROR_SUCCESS {
+                    return None;
+                }
+
+                let items = std::slice::from_raw_parts(
+                    buffer.as_ptr().cast::<CounterValueItemW>(), item_count as usize,
+                );
+                let current_pid = std::process::id();
+                let mut total = 0.0_f64;
+                let mut found = false;
+
+                for item in items {
+                    if item.name.is_null() || item.value.status > 1 {
+                        continue;
+                    }
+                    let name = String::from_utf16_lossy({
+                        let mut length = 0;
+                        while *item.name.add(length) != 0 { length += 1; }
+                        std::slice::from_raw_parts(item.name, length)
+                    });
+                    let belongs_to_process = name.split("pid_").nth(1)
+                        .and_then(|tail| tail.split('_').next())
+                        .and_then(|value| value.parse::<u32>().ok())
+                        == Some(current_pid);
+                    let is_3d_engine = name.to_ascii_lowercase().contains("engtype_3d");
+                    if belongs_to_process && is_3d_engine {
+                        total += item.value.value.double_value.max(0.0);
+                        found = true;
+                    }
+                }
+
+                if found { Some(total.min(100.0) as f32) } else { Some(0.0) }
+            }
+        }
+    }
+
+    impl Drop for GpuUsageCounter {
+        fn drop(&mut self) {
+            unsafe { PdhCloseQuery(self.query); }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+use gpu_usage::GpuUsageCounter;
+
+#[cfg(not(target_os = "windows"))]
+struct GpuUsageCounter;
+
+#[cfg(not(target_os = "windows"))]
+impl GpuUsageCounter {
+    fn new() -> Option<Self> { None }
+    fn refresh(&mut self) -> Option<f32> { None }
+}
+
 
 const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
 const DEFAULT_MIN_ZOOM: f32 = 0.05;
@@ -132,12 +289,80 @@ struct Rock {
 }
 
 struct Chunk {
-    rocks: Vec<Rock>,
+    // Uma malha por nível de detalhe: terreno e água compartilham o mesmo draw call.
     mesh: Mesh,
-    water_mesh: Mesh,
+    medium_mesh: Mesh,
+    far_mesh: Mesh,
+    last_visible: Instant,
 }
 
-fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
+struct CpuMesh {
+    vertices: Vec<Vertex>,
+    indices: Vec<u16>,
+}
+
+impl CpuMesh {
+    fn into_mesh(self) -> Mesh {
+        Mesh { vertices: self.vertices, indices: self.indices, texture: None }
+    }
+
+    fn append(&mut self, other: CpuMesh) {
+        let base = u16::try_from(self.vertices.len())
+            .expect("Malha combinada excedeu o limite de índices u16");
+        assert!(
+            other.indices.iter().all(|index| index.checked_add(base).is_some()),
+            "Malha combinada excedeu o limite de índices u16"
+        );
+        self.vertices.reserve(other.vertices.len());
+        self.indices.reserve(other.indices.len());
+        self.vertices.extend(other.vertices);
+        self.indices.extend(other.indices.into_iter().map(|index| index + base));
+    }
+}
+
+struct ChunkData {
+    mesh: CpuMesh,
+    water_mesh: CpuMesh,
+    medium_mesh: CpuMesh,
+    medium_water_mesh: CpuMesh,
+    far_mesh: CpuMesh,
+    far_water_mesh: CpuMesh,
+}
+
+struct ChunkGenerationTask {
+    x: i32,
+    y: i32,
+    epoch: u64,
+    settings: GenerationSettings,
+    water_settings: WaterSettings,
+}
+
+struct GeneratedChunk {
+    x: i32,
+    y: i32,
+    epoch: u64,
+    data: ChunkData,
+}
+
+impl ChunkData {
+    fn into_chunk(self) -> Chunk {
+        let mut near_mesh = self.mesh;
+        near_mesh.append(self.water_mesh);
+        let mut medium_mesh = self.medium_mesh;
+        medium_mesh.append(self.medium_water_mesh);
+        let mut far_mesh = self.far_mesh;
+        far_mesh.append(self.far_water_mesh);
+
+        Chunk {
+            mesh: near_mesh.into_mesh(),
+            medium_mesh: medium_mesh.into_mesh(),
+            far_mesh: far_mesh.into_mesh(),
+            last_visible: Instant::now(),
+        }
+    }
+}
+
+fn add_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], color: Color) {
     let base = mesh.vertices.len() as u16;
     let edge_a = corners[1] - corners[0];
     let edge_b = corners[2] - corners[0];
@@ -154,7 +379,14 @@ fn same_color(a: Color, b: Color) -> bool {
 
 // Greedy meshing por células: combina superfícies superiores adjacentes
 // somente quando possuem a mesma cor. As bordas individuais são preservadas.
-fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Mesh {
+fn build_chunk_mesh(
+    rocks: &[Rock],
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    rock_mask: &[bool],
+) -> CpuMesh {
+    const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     let cell_count = (CHUNK_CELLS * CHUNK_CELLS) as usize;
     let mut cells: Vec<Option<&Rock>> = vec![None; cell_count];
     for rock in rocks {
@@ -168,13 +400,11 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
     }
 
     let mut visited = vec![false; cell_count];
-    let mut mesh = Mesh {
+    let mut mesh = CpuMesh {
         vertices: Vec::with_capacity(rocks.len() * 18),
         indices: Vec::with_capacity(rocks.len() * 27),
-        texture: None,
     };
 
-    // Mescla retângulos de células ocupadas e com cores idênticas.
     for y in 0..CHUNK_CELLS {
         for x in 0..CHUNK_CELLS {
             let index = (y * CHUNK_CELLS + x) as usize;
@@ -195,7 +425,8 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             'expand: while y + height < CHUNK_CELLS {
                 for dx in 0..width {
                     let next = ((y + height) * CHUNK_CELLS + x + dx) as usize;
-                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {                        break 'expand;
+                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
+                        break 'expand;
                     }
                 }
                 height += 1;
@@ -211,42 +442,68 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             let x1 = x0 + width as f32 * ROCK_GRID;
             let z0 = (chunk_y * CHUNK_CELLS + y) as f32 * ROCK_GRID;
             let z1 = z0 + height as f32 * ROCK_GRID;
-            let top = settings.rock_height;
             add_quad(&mut mesh, [
-                vec3(x0, top, z0), vec3(x0, top, z1),
-                vec3(x1, top, z1), vec3(x1, top, z0),
+                vec3(x0, settings.rock_height, z0), vec3(x0, settings.rock_height, z1),
+                vec3(x1, settings.rock_height, z1), vec3(x1, settings.rock_height, z0),
             ], color);
         }
     }
 
-    // Fecha os volumes com faces laterais somente onde não há outra pedra.
-    // A consulta inclui células vizinhas fora do chunk para evitar paredes internas
-    // artificiais nas fronteiras entre chunks.
+    // Coleta as faces laterais expostas e combina segmentos consecutivos
+    // coplanares com a mesma cor em um único retângulo.
+    // A máscara inclui uma borda de uma célula ao redor do chunk.
+    let mut side_faces: Vec<(u8, i32, i32, Color)> = Vec::with_capacity(rocks.len() * 2);
     for rock in rocks {
         let gx = (rock.position.x / ROCK_GRID).floor() as i32;
         let gy = (rock.position.y / ROCK_GRID).floor() as i32;
-        let x0 = gx as f32 * ROCK_GRID;
-        let x1 = x0 + ROCK_GRID;
-        let z0 = gy as f32 * ROCK_GRID;
-        let z1 = z0 + ROCK_GRID;
-        let bottom = 0.0;
-        let top = settings.rock_height;
+        let lx = gx - chunk_x * CHUNK_CELLS + 1;
+        let ly = gy - chunk_y * CHUNK_CELLS + 1;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
-        if !is_rock_cell(gx - 1, gy, settings) {
-            add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
+        if !rock_mask[ly as usize * MASK_WIDTH + (lx - 1) as usize] {
+            side_faces.push((0, gx, gy, side));
         }
-        if !is_rock_cell(gx + 1, gy, settings) {
-            add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
+        if !rock_mask[ly as usize * MASK_WIDTH + (lx + 1) as usize] {
+            side_faces.push((1, gx + 1, gy, side));
         }
-        if !is_rock_cell(gx, gy - 1, settings) {
-            add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
+        if !rock_mask[(ly - 1) as usize * MASK_WIDTH + lx as usize] {
+            side_faces.push((2, gy, gx, side));
         }
-        if !is_rock_cell(gx, gy + 1, settings) {
-            add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
+        if !rock_mask[(ly + 1) as usize * MASK_WIDTH + lx as usize] {
+            side_faces.push((3, gy + 1, gx, side));
         }
     }
 
+    side_faces.sort_unstable_by_key(|(orientation, plane, segment, _)| (*orientation, *plane, *segment));
+    let mut face_index = 0;
+    while face_index < side_faces.len() {
+        let (orientation, plane, first_segment, color) = side_faces[face_index];
+        let mut end_segment = first_segment + 1;
+        face_index += 1;
+
+        while face_index < side_faces.len() {
+            let (next_orientation, next_plane, next_segment, next_color) = side_faces[face_index];
+            if next_orientation != orientation || next_plane != plane
+                || next_segment != end_segment || !same_color(next_color, color) {
+                break;
+            }
+            end_segment += 1;
+            face_index += 1;
+        }
+
+        let p = plane as f32 * ROCK_GRID;
+        let a = first_segment as f32 * ROCK_GRID;
+        let b = end_segment as f32 * ROCK_GRID;
+        let bottom = 0.0;
+        let top = settings.rock_height;
+        let quad = match orientation {
+            0 => [vec3(p,bottom,a), vec3(p,bottom,b), vec3(p,top,b), vec3(p,top,a)],
+            1 => [vec3(p,bottom,b), vec3(p,bottom,a), vec3(p,top,a), vec3(p,top,b)],
+            2 => [vec3(b,bottom,p), vec3(a,bottom,p), vec3(a,top,p), vec3(b,top,p)],
+            _ => [vec3(a,bottom,p), vec3(b,bottom,p), vec3(b,top,p), vec3(a,top,p)],
+        };
+        add_quad(&mut mesh, quad, color);
+    }
     mesh
 }
 
@@ -666,17 +923,135 @@ fn is_water_shape_cell(
     false
 }
 
-fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
-    let mut mesh = Mesh {
-        vertices: Vec::with_capacity(water_cells.len() * 4),
-        indices: Vec::with_capacity(water_cells.len() * 6),
-        texture: None,
-    };    let water_color = Color::from_rgba(48, 132, 176, 255);
-    for &(gx, gy) in water_cells {
+// Combina células de água adjacentes em retângulos maiores.
+// A superfície continua cobrindo exatamente as mesmas células, mas usa
+// menos vértices e índices do que um quad independente por célula.
+fn build_water_mesh(water_cells: &[(i32, i32)]) -> CpuMesh {
+    let mut remaining: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(water_cells.len().min(256) * 4),
+        indices: Vec::with_capacity(water_cells.len().min(256) * 6),
+    };
+    let water_color = Color::from_rgba(48, 132, 176, 255);
+
+    while let Some(&(gx, gy)) = remaining.iter().next() {
+        let mut width = 1;
+        while remaining.contains(&(gx + width, gy)) {
+            width += 1;
+        }
+
+        let mut height = 1;
+        'expand: loop {
+            for dx in 0..width {
+                if !remaining.contains(&(gx + dx, gy + height)) {
+                    break 'expand;
+                }
+            }
+            height += 1;
+        }
+
+        for dy in 0..height {
+            for dx in 0..width {
+                remaining.remove(&(gx + dx, gy + dy));
+            }
+        }
+
         let x0 = gx as f32 * ROCK_GRID;
-        let x1 = x0 + ROCK_GRID;
+        let x1 = x0 + width as f32 * ROCK_GRID;
         let z0 = gy as f32 * ROCK_GRID;
-        let z1 = z0 + ROCK_GRID;
+        let z1 = z0 + height as f32 * ROCK_GRID;
+        add_quad(&mut mesh, [
+            vec3(x0, WATER_SURFACE_HEIGHT, z0),
+            vec3(x0, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z0),
+        ], water_color);
+    }
+    mesh
+}
+
+// Malhas de menor detalhe: agrupam células em blocos maiores e eliminam
+// detalhes pequenos e faces internas que deixam de ser perceptíveis à distância.
+fn build_lod_rock_mesh(
+    rocks: &[Rock],
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    stride: i32,
+) -> CpuMesh {
+    // Acumula as cores diretamente por bloco. A versão anterior criava
+    // um Vec<Color> para cada bloco, gerando muitas alocações pequenas em
+    // cada chunk e repetindo isso separadamente para os dois níveis de LOD.
+    let mut color_sums: HashMap<(i32, i32), (f32, f32, f32, usize)> = HashMap::new();
+    for rock in rocks {
+        let gx = (rock.position.x / ROCK_GRID).floor() as i32 - chunk_x * CHUNK_CELLS;
+        let gy = (rock.position.y / ROCK_GRID).floor() as i32 - chunk_y * CHUNK_CELLS;
+        let sums = color_sums.entry((gx / stride, gy / stride)).or_insert((0.0, 0.0, 0.0, 0));
+        sums.0 += rock.color.r;
+        sums.1 += rock.color.g;
+        sums.2 += rock.color.b;
+        sums.3 += 1;
+    }
+
+    let minimum_cells = (stride * stride + 1) / 2;
+    let mut blocks = HashMap::with_capacity(color_sums.len());
+    for (key, (red, green, blue, count)) in color_sums {
+        if count < minimum_cells as usize { continue; }
+        let count = count as f32;
+        blocks.insert(key, Color::new(red / count, green / count, blue / count, 1.0));
+    }
+
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(blocks.len() * 24),
+        indices: Vec::with_capacity(blocks.len() * 36),
+    };
+    for (&(bx, by), &color) in &blocks {
+        let x0 = (chunk_x * CHUNK_CELLS + bx * stride) as f32 * ROCK_GRID;
+        let x1 = x0 + stride as f32 * ROCK_GRID;
+        let z0 = (chunk_y * CHUNK_CELLS + by * stride) as f32 * ROCK_GRID;
+        let z1 = z0 + stride as f32 * ROCK_GRID;
+        let top = settings.rock_height;
+        add_quad(&mut mesh, [
+            vec3(x0, top, z0), vec3(x0, top, z1),
+            vec3(x1, top, z1), vec3(x1, top, z0),
+        ], color);
+
+        let side = Color::new(color.r * 0.62, color.g * 0.62, color.b * 0.62, color.a);
+        if !blocks.contains_key(&(bx - 1, by)) {
+            add_quad(&mut mesh, [vec3(x0, 0.0, z0), vec3(x0, 0.0, z1), vec3(x0, top, z1), vec3(x0, top, z0)], side);
+        }
+        if !blocks.contains_key(&(bx + 1, by)) {
+            add_quad(&mut mesh, [vec3(x1, 0.0, z1), vec3(x1, 0.0, z0), vec3(x1, top, z0), vec3(x1, top, z1)], side);
+        }
+        if !blocks.contains_key(&(bx, by - 1)) {
+            add_quad(&mut mesh, [vec3(x1, 0.0, z0), vec3(x0, 0.0, z0), vec3(x0, top, z0), vec3(x1, top, z0)], side);
+        }
+        if !blocks.contains_key(&(bx, by + 1)) {
+            add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+        }
+    }
+    mesh
+}
+
+fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, stride: i32) -> CpuMesh {
+    let mut counts: HashMap<(i32, i32), usize> = HashMap::new();
+    for &(gx, gy) in water_cells {
+        let lx = gx - chunk_x * CHUNK_CELLS;
+        let ly = gy - chunk_y * CHUNK_CELLS;
+        *counts.entry((lx / stride, ly / stride)).or_insert(0) += 1;
+    }
+    let minimum_cells = ((stride * stride + 1) / 2) as usize;
+    let water_color = Color::from_rgba(48, 132, 176, 255);
+    let mut mesh = CpuMesh {
+        vertices: Vec::with_capacity(counts.len() * 4),
+        indices: Vec::with_capacity(counts.len() * 6),
+    };
+    for ((bx, by), count) in counts {
+        if count < minimum_cells { continue; }
+        let x0 = (chunk_x * CHUNK_CELLS + bx * stride) as f32 * ROCK_GRID;
+        let x1 = x0 + stride as f32 * ROCK_GRID;
+        let z0 = (chunk_y * CHUNK_CELLS + by * stride) as f32 * ROCK_GRID;
+        let z1 = z0 + stride as f32 * ROCK_GRID;
         add_quad(&mut mesh, [
             vec3(x0, WATER_SURFACE_HEIGHT, z0), vec3(x0, WATER_SURFACE_HEIGHT, z1),
             vec3(x1, WATER_SURFACE_HEIGHT, z1), vec3(x1, WATER_SURFACE_HEIGHT, z0),
@@ -685,15 +1060,62 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
     mesh
 }
 
-fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->Chunk{
+fn generate_chunk(
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    water_settings: &WaterSettings,
+    base_cell_cache: &mut HashMap<(i32, i32), bool>,
+) -> ChunkData {
+    const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
+    const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
     let mut rocks = Vec::new();
     let mut water_cells = Vec::new();
     let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x,chunk_y,water_settings);
+
+    // Calcula o campo-base uma vez por célula, incluindo margem para o
+    // autômato celular e para as faces nas bordas do chunk.
+    let mut base_mask = vec![false; BASE_WIDTH * BASE_WIDTH];
+    for my in 0..BASE_WIDTH {
+        for mx in 0..BASE_WIDTH {
+            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 2;
+            let gy = chunk_y * CHUNK_CELLS + my as i32 - 2;
+            let is_rock = *base_cell_cache
+                .entry((gx, gy))
+                .or_insert_with(|| base_rock_cell(gx, gy, settings));
+            base_mask[my * BASE_WIDTH + mx] = is_rock;
+        }
+    }
+
+    let mut rock_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
+    for my in 0..MASK_WIDTH {
+        for mx in 0..MASK_WIDTH {
+            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
+            let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
+            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
+            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
+            if nx * nx + ny * ny < 8.0 * 8.0 { continue; }
+
+            let mut neighbors = 0;
+            for oy in 0..3 {
+                for ox in 0..3 {
+                    if base_mask[(my + oy) * BASE_WIDTH + mx + ox] {
+                        neighbors += 1;
+                    }
+                }
+            }
+            let required = settings.cellular_neighbors + settings.small_group_frequency * 2.0;
+            let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
+            rock_mask[my * MASK_WIDTH + mx] = (neighbors as f32) >= required
+                || ((neighbors as f32) >= required - 1.0 && original);
+        }
+    }
+
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
-            if !is_rock_cell(gx, gy, settings) {
+            if !rock_mask[((ly + 1) as usize) * MASK_WIDTH + (lx + 1) as usize] {
                 if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
                     water_cells.push((gx, gy));
                 }
@@ -708,31 +1130,114 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
             });
         }
     }
-    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings);
+    let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     let water_mesh = build_water_mesh(&water_cells);
-    Chunk { rocks, mesh, water_mesh }
+    let medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
+    let far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
+    ChunkData { mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
+// A geração pesada roda em uma thread dedicada. A thread principal apenas
+// envia coordenadas/configurações e transforma os dados prontos em malhas GPU.
+const MAX_CHUNKS_IN_FLIGHT: usize = 6;
+const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
     half_view_height: f32,
     chunks: &mut HashMap<(i32, i32), Chunk>,
-    settings:&GenerationSettings,
-    water_settings:&WaterSettings,
+    pending: &mut VecDeque<(i32, i32)>,
+    queued: &mut HashSet<(i32, i32)>,
+    in_progress: &mut HashSet<(i32, i32)>,
+    generation_tx: &mpsc::Sender<ChunkGenerationTask>,
+    completed_rx: &mpsc::Receiver<GeneratedChunk>,
+    generation_epoch: u64,
+    settings: &GenerationSettings,
+    water_settings: &WaterSettings,
 ) {
-    // Mantém somente os chunks que cobrem a área visível, sem margem extra.
+    // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
+    // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
+    for _ in 0..MAX_CHUNKS_LOADED_PER_FRAME {
+        let Ok(result) = completed_rx.try_recv() else { break };
+        if result.epoch == generation_epoch {
+            in_progress.remove(&(result.x, result.y));
+            chunks.insert((result.x, result.y), result.data.into_chunk());
+        }
+    }
+
     let min_x = ((camera_center.x - half_view_width) / CHUNK_SIZE).floor() as i32;
     let max_x = ((camera_center.x + half_view_width) / CHUNK_SIZE).floor() as i32;
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
-    chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
+    let visible_count = ((max_x - min_x + 1) as usize)
+        .saturating_mul((max_y - min_y + 1) as usize);
+
     for y in min_y..=max_y {
         for x in min_x..=max_x {
-            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x,y,settings,water_settings));
+            let key = (x, y);
+            if !chunks.contains_key(&key)
+                && !in_progress.contains(&key)
+                && queued.insert(key)
+            {
+                pending.push_back(key);
+            }
         }
     }
+
+    // Atualiza a prioridade conforme a câmera se move.
+    pending.make_contiguous().sort_by(|a, b| {
+        let distance = |&(x, y): &(i32, i32)| {
+            let center = vec2(
+                (x as f32 + 0.5) * CHUNK_SIZE,
+                (y as f32 + 0.5) * CHUNK_SIZE,
+            );
+            center.distance_squared(camera_center)
+        };
+        distance(a).total_cmp(&distance(b))
+    });
+
+    // Mantém uma quantidade limitada de trabalho pendente no worker.
+    while in_progress.len() < MAX_CHUNKS_IN_FLIGHT {
+        let Some((x, y)) = pending.pop_front() else { break };
+        queued.remove(&(x, y));
+
+        if x < min_x || x > max_x || y < min_y || y > max_y
+            || chunks.contains_key(&(x, y))
+            || in_progress.contains(&(x, y))
+        {
+            continue;
+        }
+
+        let task = ChunkGenerationTask {
+            x,
+            y,
+            epoch: generation_epoch,
+            settings: *settings,
+            water_settings: *water_settings,
+        };
+        if generation_tx.send(task).is_ok() {
+            in_progress.insert((x, y));
+        } else {
+            break;
+        }
+    }
+
+    // Mantém chunks fora da tela em cache por alguns segundos para evitar
+    // regeneração imediata ao alternar o zoom ou retornar a uma região.
+    let now = Instant::now();
+    for (&(x, y), chunk) in chunks.iter_mut() {
+        let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+        if visible {
+            chunk.last_visible = now;
+        }
+    }
+    chunks.retain(|&(x, y), chunk| {
+        let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+        visible || now.duration_since(chunk.last_visible) < Duration::from_secs(5)
+    });
 }
 
 
@@ -750,7 +1255,7 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -769,7 +1274,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água"].iter().enumerate() {
+    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água", "Debug"].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == i;
         let hover = rect.contains(vec2(mx, my));
@@ -780,13 +1285,13 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused=match i{0=>0,1=>4,_=>19};
+            *focused=match i{0=>0,1=>4,2=>19,_=>0};
             *scroll = 0.0;
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else { 70.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else { 54.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -851,7 +1356,7 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
-    } else {
+    } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
         let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
@@ -862,8 +1367,33 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
             if clicked&&rect.contains(vec2(mx,my)){*focused=index;}
         }
+    } else {
+        draw_text("Debug", content_x, 58.0, 30.0, WHITE);
+        draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 88.0, 17.0, LIGHTGRAY);
+        let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
+            "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual"];
+        let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
+            "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
+            "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
+            "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera."];
+        for i in 0..8 {
+            let y = list_top + i as f32 * row_height - *scroll;
+            if y < list_top || y + row_height > list_bottom { continue; }
+            draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
+            draw_text(descriptions[i], content_x, y + 42.0, 15.0, GRAY);
+            let rect = Rect::new(input_x, y + 3.0, 42.0, 34.0);
+            let hover = rect.contains(vec2(mx, my));
+            draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+                if debug_options[i] { Color::from_rgba(42, 125, 76, 255) }
+                else if hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, GRAY);
+            draw_text(if debug_options[i] { "ON" } else { "OFF" }, rect.x + 7.0, rect.y + 24.0, 17.0, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) { debug_options[i] = !debug_options[i]; }
+        }
     }
 
+    if *page != 3 {
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
             fields[*focused].push(ch);
@@ -878,24 +1408,135 @@ fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usiz
     if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 14.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
+    }
     MenuAction::None
+}
+
+fn draw_performance_overlay(
+    fps: f32,
+    cpu_usage: f32,
+    gpu_usage: Option<f32>,
+    memory_used_mb: f64,
+    memory_total_mb: f64,
+    camera_center: Vec2,
+    loaded_chunks: usize,
+    zoom: f32,
+    debug_options: &[bool; 8],
+) {
+    let left = 12.0;
+    let top = 12.0;
+    let line_height = 21.0;
+    let ram_percentage = if memory_total_mb > 0.0 {
+        (memory_used_mb / memory_total_mb * 100.0).clamp(0.0, 100.0)
+    } else { 0.0 };
+    let left_values = [
+        format!("FPS: {:.0}", fps),
+        format!("CPU: {:.1}%", cpu_usage),
+        gpu_usage.map(|value| format!("GPU 3D: {:.1}%", value))
+            .unwrap_or_else(|| "GPU 3D: N/D".to_owned()),
+        format!("RAM: {:.1}% ({:.0}/{:.0} MB)", ram_percentage, memory_used_mb, memory_total_mb),
+    ];
+    let right_values = [
+        format!("Camera X: {:.1}", camera_center.x),
+        format!("Camera Y: {:.1}", camera_center.y),
+        format!("Chunks carregados: {}", loaded_chunks),
+        format!("Zoom: {:.2}x", zoom),
+    ];
+    let left_visible: Vec<&String> = left_values.iter().enumerate()
+        .filter_map(|(i, value)| if debug_options[i] { Some(value) } else { None }).collect();
+    let right_visible: Vec<&String> = right_values.iter().enumerate()
+        .filter_map(|(i, value)| if debug_options[i + 4] { Some(value) } else { None }).collect();
+
+    let panel_padding = 16.0;
+    if !left_visible.is_empty() {
+        let panel_height = line_height * left_visible.len() as f32 + panel_padding;
+        draw_rectangle(12.0, 12.0, 300.0, panel_height, Color::from_rgba(10, 14, 20, 190));
+        for (index, value) in left_visible.iter().enumerate() {
+            draw_text(value, 22.0, 35.0 + index as f32 * line_height, 18.0, WHITE);
+        }
+    }
+    if !right_visible.is_empty() {
+        let right_width = 245.0;
+        let panel_height = line_height * right_visible.len() as f32 + panel_padding;
+        let right = screen_width() - right_width - 12.0;
+        draw_rectangle(right, 12.0, right_width, panel_height, Color::from_rgba(10, 14, 20, 190));
+        for (index, value) in right_visible.iter().enumerate() {
+            draw_text(value, right + 10.0, 35.0 + index as f32 * line_height, 18.0, WHITE);
+        }
+    }
 }
 
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
+    let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
+    let mut queued_chunks: HashSet<(i32, i32)> = HashSet::new();
+    let mut in_progress_chunks: HashSet<(i32, i32)> = HashSet::new();
+    let mut generation_epoch = 0_u64;
+    let generation_epoch_shared = Arc::new(AtomicU64::new(generation_epoch));
+    let (generation_tx, generation_rx) = mpsc::channel::<ChunkGenerationTask>();
+    let (completed_tx, completed_rx) = mpsc::channel::<GeneratedChunk>();
+    let worker_epoch = Arc::clone(&generation_epoch_shared);
+    std::thread::Builder::new()
+        .name("chunk-generation".to_owned())
+        .spawn(move || {
+            let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
+            let mut cache_epoch = 0_u64;
+            while let Ok(task) = generation_rx.recv() {
+                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if task.epoch != cache_epoch {
+                    base_cell_cache.clear();
+                    cache_epoch = task.epoch;
+                }
+                let data = generate_chunk(
+                    task.x,
+                    task.y,
+                    &task.settings,
+                    &task.water_settings,
+                    &mut base_cell_cache,
+                );
+                // Limita o cache para que viagens longas pelo mundo não
+                // façam a memória crescer indefinidamente.
+                if base_cell_cache.len() > 131_072 {
+                    base_cell_cache.clear();
+                }
+                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if completed_tx.send(GeneratedChunk {
+                    x: task.x,
+                    y: task.y,
+                    epoch: task.epoch,
+                    data,
+                }).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("Nao foi possivel iniciar a thread de geracao de chunks");
     let mut settings=load_generation_settings();
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings, &water_settings);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
     let mut show_grid = false;
+    let mut show_performance = false;
+    let mut debug_options = [true; 8];
+    let mut system_info = sysinfo::System::new();
+    let mut gpu_counter = GpuUsageCounter::new();
+    let mut gpu_usage = None;
+    let mut last_system_refresh = Instant::now();
+    let mut cpu_usage = 0.0_f32;
+    let mut memory_used_mb = 0.0_f64;
+    let mut memory_total_mb = 0.0_f64;
     let mut draft_fields = [
         settings.broad.to_string(), settings.detail.to_string(),
         settings.island_threshold.to_string(), settings.rock_height.to_string(),
@@ -918,7 +1559,7 @@ async fn main() {
     loop {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) { paused = !paused; }
-        if !paused && is_key_pressed(KeyCode::Tab) { show_grid = !show_grid; }
+        if is_key_pressed(KeyCode::Tab) { show_performance = !show_performance; }
 
         let (_, wheel_y) = mouse_wheel();
         if !paused && wheel_y != 0.0 {
@@ -932,7 +1573,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -970,19 +1611,38 @@ async fn main() {
         let view_top = camera_center.y - half_view_height;
         let view_bottom = camera_center.y + half_view_height;
 
-        // Culling por chunk e uma chamada de desenho por malha visível.
-        for (&(chunk_x, chunk_y), chunk) in &chunks {
-            let left = chunk_x as f32 * CHUNK_SIZE;
-            let top = chunk_y as f32 * CHUNK_SIZE;
-            let visible = left + CHUNK_SIZE >= view_left && left <= view_right
-                && top + CHUNK_SIZE >= view_top && top <= view_bottom;
-            if visible && !chunk.mesh.indices.is_empty() {
-                draw_mesh(&chunk.mesh);
-            }
-            // A agua fica ligeiramente acima do solo e e desenhada depois
-            // das pedras para nao ser encoberta por superficies coplanares.
-            if visible && !chunk.water_mesh.indices.is_empty() {
-                draw_mesh(&chunk.water_mesh);
+        // Calcula a faixa de chunks que pode cruzar a área visível.
+        // O chunk imediatamente anterior também é incluído para preservar
+        // a condição de interseção quando a câmera toca exatamente sua borda.
+        let min_chunk_x = ((view_left / CHUNK_SIZE).floor() as i32).saturating_sub(1);
+        let max_chunk_x = (view_right / CHUNK_SIZE).floor() as i32;
+        let min_chunk_y = ((view_top / CHUNK_SIZE).floor() as i32).saturating_sub(1);
+        let max_chunk_y = (view_bottom / CHUNK_SIZE).floor() as i32;
+
+        // Consulta somente os chunks da região visível, em vez de percorrer
+        // todo o HashMap, que também mantém chunks temporariamente em cache.
+        for chunk_y in min_chunk_y..=max_chunk_y {
+            for chunk_x in min_chunk_x..=max_chunk_x {
+                let Some(chunk) = chunks.get(&(chunk_x, chunk_y)) else { continue };
+                let left = chunk_x as f32 * CHUNK_SIZE;
+                let top = chunk_y as f32 * CHUNK_SIZE;
+                let visible = left + CHUNK_SIZE >= view_left && left <= view_right
+                    && top + CHUNK_SIZE >= view_top && top <= view_bottom;
+                if !visible { continue; }
+
+                // Perto: malha completa. Distância média: blocos 2x2.
+                // Longe: blocos 4x4, com bem menos geometria.
+                let mesh = if zoom >= 0.45 {
+                    &chunk.mesh
+                } else if zoom >= 0.18 {
+                    &chunk.medium_mesh
+                } else {
+                    &chunk.far_mesh
+                };
+                // Terreno e água estão combinados em uma única malha por chunk.
+                if !mesh.indices.is_empty() {
+                    draw_mesh(mesh);
+                }
             }
         }
 
@@ -1006,8 +1666,30 @@ async fn main() {
         }
 
         set_default_camera();
+        if show_performance {
+            if last_system_refresh.elapsed() >= Duration::from_millis(500) {
+                system_info.refresh_cpu();
+                system_info.refresh_memory();
+                cpu_usage = system_info.global_cpu_info().cpu_usage();
+                gpu_usage = gpu_counter.as_mut().and_then(GpuUsageCounter::refresh);
+                memory_used_mb = system_info.used_memory() as f64 / 1_048_576.0;
+                memory_total_mb = system_info.total_memory() as f64 / 1_048_576.0;
+                last_system_refresh = Instant::now();
+            }
+            draw_performance_overlay(
+                1.0 / get_frame_time().max(0.0001),
+                cpu_usage,
+                gpu_usage,
+                memory_used_mb,
+                memory_total_mb,
+                camera_center,
+                chunks.len(),
+                zoom,
+                &debug_options,
+            );
+        }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
@@ -1038,8 +1720,12 @@ async fn main() {
                                 match save_settings(&updated, &camera_settings) {
                                     Ok(()) => {
                                         settings = updated;
+                                        generation_epoch = generation_epoch.wrapping_add(1);
+                                        generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                        in_progress_chunks.clear();
                                         chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
+                                        pending_chunks.clear(); queued_chunks.clear();
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                         menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
                                     }
                                     Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
@@ -1051,7 +1737,15 @@ async fn main() {
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
-                                match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
+                                match save_water_settings(&updated){Ok(())=>{
+                                    water_settings=updated;
+                                    generation_epoch=generation_epoch.wrapping_add(1);
+                                    generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                    in_progress_chunks.clear();
+                                    chunks.clear();pending_chunks.clear();queued_chunks.clear();
+                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
+                                    menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();
+                                },Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
                         } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
                     } else {
@@ -1096,8 +1790,12 @@ async fn main() {
                                 draft_fields[16] = settings.medium_weight.to_string();
                                 draft_fields[17] = settings.detail_weight.to_string();
                                 draft_fields[18] = settings.cellular_neighbors.to_string();
+                                generation_epoch = generation_epoch.wrapping_add(1);
+                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                in_progress_chunks.clear();
                                 chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
+                                pending_chunks.clear(); queued_chunks.clear();
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
                             Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
@@ -1108,7 +1806,11 @@ async fn main() {
                             water_settings=defaults;
                             draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
                             draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
-                            chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);
+                            generation_epoch=generation_epoch.wrapping_add(1);
+                            generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                            in_progress_chunks.clear();
+                            chunks.clear();pending_chunks.clear();queued_chunks.clear();
+                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
                             menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
