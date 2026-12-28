@@ -3,6 +3,17 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static BIOME_SIZE_BITS: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
+static STONE_DENSITY_BITS: AtomicU32 = AtomicU32::new(0.08f32.to_bits());
+
+pub fn set_scattered_stone_density(density: f32) {
+    if density.is_finite() {
+        STONE_DENSITY_BITS.store(density.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+pub fn scattered_stone_density() -> f32 {
+    f32::from_bits(STONE_DENSITY_BITS.load(Ordering::Relaxed))
+}
 
 /// Define o multiplicador do tamanho das regiões de bioma.
 pub fn set_biome_size(size: f32) {
