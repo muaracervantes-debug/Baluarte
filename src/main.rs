@@ -650,7 +650,24 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let wx = x + warp_x;
     let wy = y + warp_y;
 
-    let broad_scale = (settings.broad * 0.22 / settings.mountain_size).clamp(0.003, 0.06);
+    // O tamanho das formações também acompanha os biomas:
+    // montanhoso gera massas maiores; planícies, bosque e pântano,
+    // formações menores. Campo de pedra fica em uma escala intermediária.
+    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
+    let mountain_influence = biome.get(Biome::Mountainous);
+    let plains_influence = biome.get(Biome::Plains);
+    let woodland_influence = biome.get(Biome::Woodland);
+    let stonefield_influence = biome.get(Biome::Stonefield);
+    let swamp_influence = biome.get(Biome::Swamp);
+
+    let formation_scale = 1.0
+        + 0.85 * plains_influence
+        + 0.45 * woodland_influence
+        + 0.50 * swamp_influence
+        - 0.48 * mountain_influence
+        + 0.12 * stonefield_influence;
+    let broad_scale = (settings.broad * 0.22 / settings.mountain_size
+        * formation_scale).clamp(0.003, 0.09);
     let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
     let broad = value_noise(wx * broad_scale, wy * broad_scale);
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
@@ -672,26 +689,16 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         settings.island_threshold + (0.5 - concentration) * settings.regional_concentration
     ).clamp(0.48, 0.88);
 
-    // Os biomas alteram a densidade das formações sem criar fronteiras
-    // rígidas: os pesos são amostrados em coordenadas globais e misturados.
-    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
-    let mountain_influence = biome.get(Biome::Mountainous);
-    let plains_influence = biome.get(Biome::Plains);
-    let woodland_influence = biome.get(Biome::Woodland);
-    let stonefield_influence = biome.get(Biome::Stonefield);
-    let swamp_influence = biome.get(Biome::Swamp);
-
-    // Montanhoso concentra mais formações; planícies, bosque e pântano
-    // favorecem áreas abertas. Campo de pedra recebe uma densidade
-    // intermediária de formações rochosas. O ajuste é limitado para
-    // preservar a aparência-base e suavizar as transições entre biomas.
+    // A densidade varia de forma mais perceptível conforme os pesos:
+    // montanhoso recebe muitas formações; planícies, bosque e pântano,
+    // poucas; campo de pedra recebe uma quantidade intermediária.
     let biome_threshold_adjustment =
-        -0.16 * mountain_influence
-        + 0.10 * plains_influence
-        + 0.035 * woodland_influence
-        + 0.015 * swamp_influence
-        - 0.075 * stonefield_influence;
-    let biome_threshold = (regional_threshold + biome_threshold_adjustment).clamp(0.42, 0.90);
+        -0.24 * mountain_influence
+        + 0.19 * plains_influence
+        + 0.11 * woodland_influence
+        + 0.15 * swamp_influence
+        - 0.10 * stonefield_influence;
+    let biome_threshold = (regional_threshold + biome_threshold_adjustment).clamp(0.36, 0.94);
 
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
@@ -1215,7 +1222,24 @@ fn generate_chunk(
                     }
                 }
             }
-            let required = settings.cellular_neighbors + settings.small_group_frequency * 2.0;
+            // O filtro de continuidade respeita o bioma local. Isso evita
+            // que o autômato celular anule a diferença de densidade definida
+            // no campo-base, especialmente nas planícies e nos pântanos.
+            let biome = sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID);
+            let mountain = biome.get(Biome::Mountainous);
+            let plains = biome.get(Biome::Plains);
+            let woodland = biome.get(Biome::Woodland);
+            let stonefield = biome.get(Biome::Stonefield);
+            let swamp = biome.get(Biome::Swamp);
+            let biome_neighbor_adjustment =
+                -1.35 * mountain
+                + 1.10 * plains
+                + 0.65 * woodland
+                + 0.85 * swamp
+                - 0.35 * stonefield;
+            let required = (settings.cellular_neighbors
+                + settings.small_group_frequency * 2.0
+                + biome_neighbor_adjustment).clamp(3.5, 8.5);
             let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
             rock_mask[my * MASK_WIDTH + mx] = (neighbors as f32) >= required
                 || ((neighbors as f32) >= required - 1.0 && original);
