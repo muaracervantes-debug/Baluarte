@@ -672,13 +672,34 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         settings.island_threshold + (0.5 - concentration) * settings.regional_concentration
     ).clamp(0.48, 0.88);
 
+    // Os biomas alteram a densidade das formações sem criar fronteiras
+    // rígidas: os pesos são amostrados em coordenadas globais e misturados.
+    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
+    let mountain_influence = biome.get(Biome::Mountainous);
+    let plains_influence = biome.get(Biome::Plains);
+    let woodland_influence = biome.get(Biome::Woodland);
+    let stonefield_influence = biome.get(Biome::Stonefield);
+    let swamp_influence = biome.get(Biome::Swamp);
+
+    // Montanhoso concentra mais formações; planícies, bosque e pântano
+    // favorecem áreas abertas. Campo de pedra recebe uma densidade
+    // intermediária de formações rochosas. O ajuste é limitado para
+    // preservar a aparência-base e suavizar as transições entre biomas.
+    let biome_threshold_adjustment =
+        -0.16 * mountain_influence
+        + 0.10 * plains_influence
+        + 0.035 * woodland_influence
+        + 0.015 * swamp_influence
+        - 0.075 * stonefield_influence;
+    let biome_threshold = (regional_threshold + biome_threshold_adjustment).clamp(0.42, 0.90);
+
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
     let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
     let terrain = broad * (settings.broad_weight / weight_sum)
         + medium * (settings.medium_weight / weight_sum)
         + detail * (settings.detail_weight / weight_sum);
-    terrain >= regional_threshold
+    terrain >= biome_threshold
 }
 
 // Uma etapa determinística de autômato celular remove pontos isolados,
