@@ -327,6 +327,7 @@ impl CpuMesh {
 struct ChunkData {
     ground_mesh: CpuMesh,
     mesh: CpuMesh,
+    small_stone_mesh: CpuMesh,
     water_mesh: CpuMesh,
     medium_mesh: CpuMesh,
     medium_water_mesh: CpuMesh,
@@ -352,6 +353,7 @@ struct GeneratedChunk {
 impl ChunkData {
     fn into_chunk(self) -> Chunk {
         let mut near_mesh = self.mesh;
+        near_mesh.append(self.small_stone_mesh);
         near_mesh.append(self.water_mesh);
         let mut medium_mesh = self.medium_mesh;
         medium_mesh.append(self.medium_water_mesh);
@@ -1178,6 +1180,45 @@ fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, 
     mesh
 }
 
+// Pedras pequenas independentes das formações montanhosas. São geradas
+// apenas no nível de detalhe próximo e usam a paleta cinza já existente.
+fn add_small_stone(
+    mesh: &mut CpuMesh,
+    center: Vec2,
+    half_width: f32,
+    half_depth: f32,
+    height: f32,
+    color: Color,
+) {
+    let x0 = center.x - half_width;
+    let x1 = center.x + half_width;
+    let z0 = center.y - half_depth;
+    let z1 = center.y + half_depth;
+    let top = height;
+    let side = Color::new(color.r * 0.62, color.g * 0.62, color.b * 0.62, color.a);
+
+    add_quad(mesh, [
+        vec3(x0, top, z0), vec3(x0, top, z1),
+        vec3(x1, top, z1), vec3(x1, top, z0),
+    ], color);
+    add_quad(mesh, [
+        vec3(x0, 0.0, z0), vec3(x0, 0.0, z1),
+        vec3(x0, top, z1), vec3(x0, top, z0),
+    ], side);
+    add_quad(mesh, [
+        vec3(x1, 0.0, z1), vec3(x1, 0.0, z0),
+        vec3(x1, top, z0), vec3(x1, top, z1),
+    ], side);
+    add_quad(mesh, [
+        vec3(x1, 0.0, z0), vec3(x0, 0.0, z0),
+        vec3(x0, top, z0), vec3(x1, top, z0),
+    ], side);
+    add_quad(mesh, [
+        vec3(x0, 0.0, z1), vec3(x1, 0.0, z1),
+        vec3(x1, top, z1), vec3(x0, top, z1),
+    ], side);
+}
+
 fn generate_chunk(
     chunk_x: i32,
     chunk_y: i32,
@@ -1188,6 +1229,10 @@ fn generate_chunk(
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
     let mut rocks = Vec::new();
+    let mut small_stone_mesh = CpuMesh {
+        vertices: Vec::with_capacity(256),
+        indices: Vec::with_capacity(384),
+    };
     let mut water_cells = Vec::new();
     let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x,chunk_y,water_settings);
 
@@ -1253,6 +1298,33 @@ fn generate_chunk(
             if !rock_mask[((ly + 1) as usize) * MASK_WIDTH + (lx + 1) as usize] {
                 if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
                     water_cells.push((gx, gy));
+                } else {
+                    // A probabilidade acompanha o peso do Campo de pedra,
+                    // mantendo a distribuição suave nas bordas dos biomas.
+                    let biome = sample_biome_weights(
+                        (gx as f32 + 0.5) * ROCK_GRID,
+                        (gy as f32 + 0.5) * ROCK_GRID,
+                    );
+                    let stonefield = biome.get(Biome::Stonefield);
+                    let seed = (gx as u32).wrapping_mul(0x9E3779B9)
+                        ^ (gy as u32).wrapping_mul(0x85EBCA6B)
+                        ^ 0x51A11E;
+                    if random01(seed) < 0.28 * stonefield {
+                        let offset_x = (random01(seed.wrapping_add(3)) - 0.5) * 16.0;
+                        let offset_y = (random01(seed.wrapping_add(5)) - 0.5) * 16.0;
+                        let half_width = 2.0 + random01(seed.wrapping_add(7)) * 3.0;
+                        let half_depth = 2.0 + random01(seed.wrapping_add(11)) * 3.0;
+                        let height = 2.0 + random01(seed.wrapping_add(13)) * 3.0;
+                        let shade = (78.0 + random01(seed.wrapping_add(17)) * 35.0) as u8;
+                        let color = Color::from_rgba(shade, shade, shade.saturating_add(4), 255);
+                        let center = vec2(
+                            (gx as f32 + 0.5) * ROCK_GRID + offset_x,
+                            (gy as f32 + 0.5) * ROCK_GRID + offset_y,
+                        );
+                        add_small_stone(
+                            &mut small_stone_mesh, center, half_width, half_depth, height, color,
+                        );
+                    }
                 }
                 continue;
             }
@@ -1272,7 +1344,7 @@ fn generate_chunk(
     let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
     let far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
-    ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
+    ChunkData { ground_mesh, mesh, small_stone_mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
