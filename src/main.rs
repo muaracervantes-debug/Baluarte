@@ -561,24 +561,33 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
 // recalcular as mesmas regiões para cada célula. A margem cobre rios que
 // começam fora do chunk e atravessam sua área.
 fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
+    let margin_a = a.meander.abs() * 1.3 + a.width_start.max(a.width_end);
+    let margin_b = b.meander.abs() * 1.3 + b.width_start.max(b.width_end);
+    if a.start.x.min(a.end.x) - margin_a > b.start.x.max(b.end.x) + margin_b
+        || b.start.x.min(b.end.x) - margin_b > a.start.x.max(a.end.x) + margin_a
+        || a.start.y.min(a.end.y) - margin_a > b.start.y.max(b.end.y) + margin_b
+        || b.start.y.min(b.end.y) - margin_b > a.start.y.max(a.end.y) + margin_a
+    {
+        return false;
+    }
     fn orientation(p: Vec2, q: Vec2, r: Vec2) -> f32 {
         (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
     }
     let mut a0 = river_point(a, 0.0);
-    let mut b0 = river_point(b, 0.0);
-    for i in 1..=32 {
-        let a1 = river_point(a, i as f32 / 32.0);
+    let b0 = river_point(b, 0.0);
+    for i in 1..=16 {
+        let a1 = river_point(a, i as f32 / 16.0);
         let mut previous_b = b0;
-        for j in 1..=32 {
-            let b1 = river_point(b, j as f32 / 32.0);
+        for j in 1..=16 {
+            let b1 = river_point(b, j as f32 / 16.0);
             let o1 = orientation(a0, a1, previous_b);
             let o2 = orientation(a0, a1, b1);
             let o3 = orientation(previous_b, b1, a0);
             let o4 = orientation(previous_b, b1, a1);
             if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
                 // Cruzamentos muito perto das pontas sao tratados como juncoes.
-                let ta = i as f32 / 32.0;
-                let tb = j as f32 / 32.0;
+                let ta = i as f32 / 16.0;
+                let tb = j as f32 / 16.0;
                 if (ta > 0.10 && ta < 0.90) || (tb > 0.10 && tb < 0.90) {
                     return true;
                 }
