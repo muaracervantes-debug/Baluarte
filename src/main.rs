@@ -1364,8 +1364,18 @@ fn generate_chunk(
                 + settings.small_group_frequency * 2.0
                 + biome_neighbor_adjustment).clamp(3.5, 8.5);
             let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
-            rock_mask[my * MASK_WIDTH + mx] = (neighbors as f32) >= required
+            let connected = (neighbors as f32) >= required
                 || ((neighbors as f32) >= required - 1.0 && original);
+
+            // Canais determinísticos de separação impedem que formações do
+            // bioma montanhoso se unam em cadeias enormes. O campo é global,
+            // então as divisões permanecem alinhadas entre chunks.
+            let separator_noise = value_noise(
+                gx as f32 * 0.028 + 213.7,
+                gy as f32 * 0.028 - 91.3,
+            );
+            let mountain_separator = mountain > 0.35 && separator_noise < 0.22;
+            rock_mask[my * MASK_WIDTH + mx] = connected && !mountain_separator;
         }
     }
 
