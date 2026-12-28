@@ -758,6 +758,7 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
 
 // Enfileira chunks novos e gera somente um por frame. Isso impede que uma
 // mudança grande de zoom bloqueie o loop principal por um lote inteiro.
+// A fila é atualizada conforme os limites visíveis mudam.
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
