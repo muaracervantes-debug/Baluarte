@@ -155,8 +155,8 @@ pub fn sample_biome_weights(world_x: f32, world_y: f32) -> BiomeWeights {
     // Multiplicador maior reduz a frequência e amplia as regiões.
     let size = f32::from_bits(BIOME_SIZE_BITS.load(Ordering::Relaxed));
     let scale = 1.0 / size;
-    let warp_x = (value_noise(world_x * 0.00011 * scale + 17.2, world_y * 0.00011 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 520.0 * size;
-    let warp_y = (value_noise(world_x * 0.00011 * scale - 31.7, world_y * 0.00011 * scale + 12.6, 0x5E6F7788) - 0.5) * 520.0 * size;
+    let warp_x = (value_noise(world_x * 0.00011 * scale + 17.2, world_y * 0.00011 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 520.0;
+    let warp_y = (value_noise(world_x * 0.00011 * scale - 31.7, world_y * 0.00011 * scale + 12.6, 0x5E6F7788) - 0.5) * 520.0;
     let x = world_x + warp_x;
     let y = world_y + warp_y;
 
