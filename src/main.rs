@@ -61,7 +61,7 @@ mod gpu_usage {
         pub fn new() -> Option<Self> {
             let mut query = std::ptr::null_mut();
             let mut counter = std::ptr::null_mut();
-            let path: Vec<u16> = "\\\\GPU Engine(*)\\Utilization Percentage"
+            let path: Vec<u16> = "\\GPU Engine(*)\\Utilization Percentage"
                 .encode_utf16().chain(std::iter::once(0)).collect();
 
             unsafe {
@@ -122,11 +122,10 @@ mod gpu_usage {
                         while *item.name.add(length) != 0 { length += 1; }
                         std::slice::from_raw_parts(item.name, length)
                     });
-                    let belongs_to_process = name.split('_').any(|part| {
-                        part.strip_prefix("pid_")
-                            .and_then(|value| value.parse::<u32>().ok())
-                            == Some(current_pid)
-                    });
+                    let belongs_to_process = name.split("pid_").nth(1)
+                        .and_then(|tail| tail.split('_').next())
+                        .and_then(|value| value.parse::<u32>().ok())
+                        == Some(current_pid);
                     let is_3d_engine = name.to_ascii_lowercase().contains("engtype_3d");
                     if belongs_to_process && is_3d_engine {
                         total += item.value.value.double_value.max(0.0);
