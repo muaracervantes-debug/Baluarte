@@ -2,7 +2,7 @@ use macroquad::prelude::*;
 mod biomes;
 use biomes::{sample_biome_weights, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
+use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
@@ -386,7 +386,7 @@ fn add_colored_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], colors: [Color; 4]) 
 // Chão contínuo em uma grade compartilhada. Cada vértice calcula a cor
 // uma única vez, em vez de recalcular os quatro cantos de cada quad.
 fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
-    const SUBDIVISIONS: usize = 16;
+    const SUBDIVISIONS: usize = 8;
     const ROW_WIDTH: usize = SUBDIVISIONS + 1;
     let vertex_count = ROW_WIDTH * ROW_WIDTH;
     let quad_count = SUBDIVISIONS * SUBDIVISIONS;
@@ -399,8 +399,8 @@ fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
     let left = chunk_x as f32 * CHUNK_SIZE;
     let top = chunk_y as f32 * CHUNK_SIZE;
 
-    // Os vértices compartilhados reduzem as amostras de bioma de 1024 para 289
-    // por chunk e evitam duplicar vértices nas bordas dos quads.
+    // A grade reduz o custo de amostragem dos biomas para 81 pontos por chunk.
+    // A escala dos biomas é ampla, então a interpolação mantém transições suaves.
     for y in 0..=SUBDIVISIONS {
         for x in 0..=SUBDIVISIONS {
             let world_x = left + x as f32 * cell_size;
@@ -1230,10 +1230,11 @@ fn generate_chunk(
     ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
-// A geração pesada roda em uma thread dedicada. A thread principal apenas
-// envia coordenadas/configurações e transforma os dados prontos em malhas GPU.
-const MAX_CHUNKS_IN_FLIGHT: usize = 6;
-const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
+// A geração roda em duas threads para aproveitar mais de um núcleo sem
+// deixar a thread principal responsável pelo trabalho procedural.
+const CHUNK_WORKERS: usize = 2;
+const MAX_CHUNKS_IN_FLIGHT: usize = 8;
+const MAX_CHUNKS_LOADED_PER_FRAME: usize = 4;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -1568,46 +1569,60 @@ async fn main() {
     let generation_epoch_shared = Arc::new(AtomicU64::new(generation_epoch));
     let (generation_tx, generation_rx) = mpsc::channel::<ChunkGenerationTask>();
     let (completed_tx, completed_rx) = mpsc::channel::<GeneratedChunk>();
-    let worker_epoch = Arc::clone(&generation_epoch_shared);
-    std::thread::Builder::new()
-        .name("chunk-generation".to_owned())
-        .spawn(move || {
-            let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
-            let mut cache_epoch = 0_u64;
-            while let Ok(task) = generation_rx.recv() {
-                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
-                    continue;
+    let generation_rx = Arc::new(Mutex::new(generation_rx));
+    for worker_index in 0..CHUNK_WORKERS {
+        let worker_epoch = Arc::clone(&generation_epoch_shared);
+        let worker_rx = Arc::clone(&generation_rx);
+        let worker_tx = completed_tx.clone();
+        std::thread::Builder::new()
+            .name(format!("chunk-generation-{worker_index}"))
+            .spawn(move || {
+                // Cada worker mantém seu próprio cache para evitar contenção
+                // durante a geração paralela de chunks.
+                let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
+                let mut cache_epoch = 0_u64;
+                loop {
+                    // O mutex é liberado imediatamente após receber a tarefa;
+                    // a geração em si acontece fora do lock.
+                    let task_result = {
+                        let receiver = worker_rx.lock().unwrap();
+                        receiver.recv()
+                    };
+                    let Ok(task) = task_result else { break };
+
+                    if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if task.epoch != cache_epoch {
+                        base_cell_cache.clear();
+                        cache_epoch = task.epoch;
+                    }
+                    let data = generate_chunk(
+                        task.x,
+                        task.y,
+                        &task.settings,
+                        &task.water_settings,
+                        &mut base_cell_cache,
+                    );
+                    if base_cell_cache.len() > 131_072 {
+                        base_cell_cache.clear();
+                    }
+                    if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if worker_tx.send(GeneratedChunk {
+                        x: task.x,
+                        y: task.y,
+                        epoch: task.epoch,
+                        data,
+                    }).is_err() {
+                        break;
+                    }
                 }
-                if task.epoch != cache_epoch {
-                    base_cell_cache.clear();
-                    cache_epoch = task.epoch;
-                }
-                let data = generate_chunk(
-                    task.x,
-                    task.y,
-                    &task.settings,
-                    &task.water_settings,
-                    &mut base_cell_cache,
-                );
-                // Limita o cache para que viagens longas pelo mundo não
-                // façam a memória crescer indefinidamente.
-                if base_cell_cache.len() > 131_072 {
-                    base_cell_cache.clear();
-                }
-                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
-                    continue;
-                }
-                if completed_tx.send(GeneratedChunk {
-                    x: task.x,
-                    y: task.y,
-                    epoch: task.epoch,
-                    data,
-                }).is_err() {
-                    break;
-                }
-            }
-        })
-        .expect("Nao foi possivel iniciar a thread de geracao de chunks");
+            })
+            .expect("Nao foi possivel iniciar uma thread de geracao de chunks");
+    }
+    drop(completed_tx);
     let mut settings=load_generation_settings();
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
