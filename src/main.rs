@@ -9,6 +9,7 @@ const ZOOM_SMOOTHING: f32 = 7.0;
 const CHUNK_CELLS: i32 = 16;
 const CHUNK_SIZE: f32 = ROCK_GRID * CHUNK_CELLS as f32;
 const ROCK_GRID: f32 = 32.0;
+const WATER_SURFACE_HEIGHT: f32 = 1.0;
 const DEFAULT_ROCK_HEIGHT: f32 = 32.0;
 const DEFAULT_BROAD: f32 = 0.075;
 const DEFAULT_DETAIL: f32 = 0.19;
@@ -54,10 +55,10 @@ fn load_camera_settings() -> CameraSettings {
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
     if values.len() >= 8
-        && values[4].is_finite() && values[4] > 0.0 && values[4] <= 10000.0
-        && values[5].is_finite() && values[5] > 0.0 && values[5] <= 10.0
-        && values[6].is_finite() && values[6] > values[5] && values[6] <= 10.0
-        && values[7].is_finite() && values[7] > 0.0 && values[7] <= 10.0
+        && values[4].is_finite() && values[4] > 0.0
+        && values[5].is_finite() && values[5] > 0.0
+        && values[6].is_finite() && values[6] > values[5]
+        && values[7].is_finite() && values[7] > 0.0
     {
         CameraSettings { move_speed: values[4], min_zoom: values[5], max_zoom: values[6], zoom_step: values[7] }
     } else { CameraSettings::default() }
@@ -67,17 +68,17 @@ fn load_camera_settings() -> CameraSettings {
 impl Default for GenerationSettings {
     fn default() -> Self {
         Self {
-            broad: DEFAULT_BROAD,
-            detail: DEFAULT_DETAIL,
-            island_threshold: DEFAULT_ISLAND_THRESHOLD,
+            broad: 0.02,
+            detail: 0.1,
+            island_threshold: 0.7,
             rock_height: DEFAULT_ROCK_HEIGHT,
             mountain_size: 1.0,
-            mountain_spacing: 1.0,
+            mountain_spacing: 0.5,
             small_group_frequency: 0.35,
             irregularity: 1.0,
             regional_concentration: 0.34,
-            warp_amount: 5.0, region_scale: 0.0024,
-            broad_weight: 0.62, medium_weight: 0.25, detail_weight: 0.13,
+            warp_amount: 20.0, region_scale: 0.0024,
+            broad_weight: 0.55, medium_weight: 0.3, detail_weight: 0.15,
             cellular_neighbors: 5.0,
         }
     }
@@ -88,30 +89,28 @@ fn load_generation_settings() -> GenerationSettings {
         return GenerationSettings::default();
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() >= 4 && values.iter().take(4).all(|v| v.is_finite())
-        && values[0] > 0.0 && values[1] > 0.0
-        && (0.0..=1.0).contains(&values[2])
-        && values[3] > 0.0 && values[3] <= 10000.0
+    if values.len() < 4 || !values.iter().take(4).all(|v| v.is_finite())
+        || values[0] <= 0.0 || values[1] <= 0.0
+        || !(0.0..=1.0).contains(&values[2]) || values[3] <= 0.0
     {
-        GenerationSettings {
-            broad: values[0],
-            detail: values[1],
-            island_threshold: values[2],
-            rock_height: values[3],
-            mountain_size: values.get(8).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 2.5).unwrap_or(1.0),
-            mountain_spacing: values.get(9).copied().filter(|v| v.is_finite() && *v >= 0.5 && *v <= 3.0).unwrap_or(1.0),
-            small_group_frequency: values.get(10).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.35),
-            irregularity: values.get(11).copied().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)).unwrap_or(1.0),
-            regional_concentration: values.get(12).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.34),
-            warp_amount: values.get(13).copied().filter(|v| v.is_finite() && (0.0..=30.0).contains(v)).unwrap_or(5.0),
-            region_scale: values.get(14).copied().filter(|v| v.is_finite() && (0.0001..=0.05).contains(v)).unwrap_or(0.0024),
-            broad_weight: values.get(15).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.62),
-            medium_weight: values.get(16).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.25),
-            detail_weight: values.get(17).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).unwrap_or(0.13),
-            cellular_neighbors: values.get(18).copied().filter(|v| v.is_finite() && (1.0..=8.0).contains(v)).unwrap_or(5.0),
-        }
-    } else {
-        GenerationSettings::default()
+        return GenerationSettings::default();
+    }
+    let d = GenerationSettings::default();
+    let read = |i: usize, fallback: f32| values.get(i).copied().filter(|v| v.is_finite()).unwrap_or(fallback);
+    let v = [read(8,d.mountain_size),read(9,d.mountain_spacing),read(10,d.small_group_frequency),
+        read(11,d.irregularity),read(12,d.regional_concentration),read(13,d.warp_amount),
+        read(14,d.region_scale),read(15,d.broad_weight),read(16,d.medium_weight),
+        read(17,d.detail_weight),read(18,d.cellular_neighbors)];
+    GenerationSettings {
+        broad:values[0],detail:values[1],island_threshold:values[2],rock_height:values[3],
+        mountain_size:if v[0]>0.0 {v[0]} else {d.mountain_size},
+        mountain_spacing:if v[1]>0.0 {v[1]} else {d.mountain_spacing},
+        small_group_frequency:if (0.0..=1.0).contains(&v[2]) {v[2]} else {d.small_group_frequency},
+        irregularity:v[3],
+        regional_concentration:if (0.0..=1.0).contains(&v[4]) {v[4]} else {d.regional_concentration},
+        warp_amount:v[5],
+        region_scale:if v[6]>0.0 {v[6]} else {d.region_scale},
+        broad_weight:v[7],medium_weight:v[8],detail_weight:v[9],cellular_neighbors:v[10],
     }
 }
 
@@ -135,6 +134,7 @@ struct Rock {
 struct Chunk {
     rocks: Vec<Rock>,
     mesh: Mesh,
+    water_mesh: Mesh,
 }
 
 fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
@@ -195,8 +195,7 @@ fn build_chunk_mesh(rocks: &[Rock], chunk_x: i32, chunk_y: i32, settings: &Gener
             'expand: while y + height < CHUNK_CELLS {
                 for dx in 0..width {
                     let next = ((y + height) * CHUNK_CELLS + x + dx) as usize;
-                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {
-                        break 'expand;
+                    if visited[next] || !cells[next].is_some_and(|r| same_color(r.color, color)) {                        break 'expand;
                     }
                 }
                 height += 1;
@@ -361,13 +360,345 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings))
 }
 
-fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> Chunk {
+
+const WATER_REGION_CELLS: f32 = 128.0;
+#[derive(Clone, Copy)]
+struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
+impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
+fn load_water_settings()->WaterSettings {
+ let Ok(c)=std::fs::read_to_string("water_settings.cfg") else { return WaterSettings::default(); };
+ let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
+ let d=WaterSettings::default();
+ if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
+  return WaterSettings {
+   lake_rarity:v[0],river_rarity:v[1],
+   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
+   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
+   distance:if v[4]>0.0 {v[4]} else {d.distance},
+   river_sinuosity:v[5],lake_size:if v[6]>0.0 {v[6]} else {d.lake_size},
+   lake_sinuosity:v[7],
+  };
+ } else if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
+  return WaterSettings {
+   lake_rarity:v[0],river_rarity:v[1],
+   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
+   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
+   distance:if v[4]>0.0 {v[4]} else {d.distance},
+   river_sinuosity:v[5],lake_size:d.lake_size,lake_sinuosity:d.lake_sinuosity,
+  };
+ }
+ WaterSettings::default()
+}
+
+fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { std::fs::write("water_settings.cfg",format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
+
+#[derive(Clone, Copy)]
+struct RiverRoute {
+    start: Vec2,
+    end: Vec2,
+    direction: Vec2,
+    phase: f32,
+    meander: f32,
+    width_start: f32,
+    width_end: f32,
+    seed: u32,
+}
+
+fn water_region_seed(rx: i32, ry: i32) -> u32 {
+    (rx as u32).wrapping_mul(0x9E3779B9)
+        ^ (ry as u32).wrapping_mul(0x85EBCA6B)
+        ^ 0x51A7E123
+}
+
+// Lagos são elementos independentes: cada região decide deterministicamente// se terá um lago, sua posição e suas dimensões.
+fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)>{
+    let seed=water_region_seed(rx,ry); let region_size=WATER_REGION_CELLS*settings.distance;
+    if random01(seed)>settings.lake_rarity {
+        return None;
+    }
+
+    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
+    let margin=region_size*0.14;
+    let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
+    // Distribuicao assimetrica: muitos lagos pequenos, alguns medios e poucos grandes.
+    let size_roll = random01(seed.wrapping_add(31));
+    let size_factor = 0.45 + size_roll * size_roll * 2.15;
+    let radius_x = (7.0 + random01(seed.wrapping_add(37)) * 15.0) * size_factor * settings.lake_size;
+    let radius_y = (6.0 + random01(seed.wrapping_add(53)) * 13.0) * size_factor * settings.lake_size;
+    Some((center, radius_x, radius_y))
+}
+
+fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32, sinuosity: f32) -> bool {
+    let local_x = gx as f32 + 0.5 - center.x;
+    let local_y = gy as f32 + 0.5 - center.y;
+
+    // Distorcao espacial suave desloca a massa inteira do lago; nao cria
+    // apenas pequenas ondulacoes na borda de uma elipse.
+    let warp_scale = 0.035;
+    let warp_x = (value_noise(
+        local_x * warp_scale + center.x * 0.013,
+        local_y * warp_scale - center.y * 0.017,
+    ) - 0.5) * radius_x * (0.35 + sinuosity * 0.30);
+    let warp_y = (value_noise(
+        local_x * warp_scale - center.x * 0.019 + 41.0,
+        local_y * warp_scale + center.y * 0.011 - 23.0,
+    ) - 0.5) * radius_y * (0.35 + sinuosity * 0.30);
+    let dx = (local_x + warp_x) / radius_x;
+    let dy = (local_y + warp_y) / radius_y;
+
+    // Um campo de baixa frequencia cria enseadas e saliencias largas.
+    let broad_edge = value_noise(
+        local_x * 0.045 + center.x * 0.009,
+        local_y * 0.045 - center.y * 0.012,
+    );
+    let edge = 1.0 + (broad_edge - 0.5) * (0.42 + sinuosity * 0.38);
+    dx * dx + dy * dy <= edge * edge
+}
+
+fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let length_squared = ab.length_squared();
+    if length_squared <= 0.0001 {
+        return point.distance_squared(a);
+    }
+    let t = ((point - a).dot(ab) / length_squared).clamp(0.0, 1.0);
+    point.distance_squared(a + ab * t)
+}
+
+// Cada região pode gerar uma nascente ou fazer um lago alimentar um rio.
+// O destino procura um lago adiante; quando não encontra, o curso termina
+// em um exutório independente. Tudo depende apenas das coordenadas da região.
+fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
+    let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5); let region_size=WATER_REGION_CELLS*settings.distance;
+    if random01(seed)>settings.river_rarity {
+        return None;
+    }
+
+    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
+    let source_lake=lake_for_region(rx,ry,settings);
+    let starts_in_lake = source_lake.is_some() && random01(seed.wrapping_add(3)) > 0.30;
+    let start = if starts_in_lake {
+        source_lake.unwrap().0
+    } else {
+        region_origin + vec2(
+            region_size*0.12+random01(seed.wrapping_add(5))*region_size*0.76,
+            region_size*0.12+random01(seed.wrapping_add(7))*region_size*0.76,
+        )
+    };
+
+    let angle = random01(seed.wrapping_add(13)) * std::f32::consts::TAU;
+    let direction = vec2(angle.cos(), angle.sin());
+    let mut end=start+direction*(180.0+random01(seed.wrapping_add(17))*180.0)*settings.river_length;
+    let mut ends_in_lake = false;
+
+    // Procura lagos na direção do fluxo. O primeiro encontrado vira destino.
+    for distance in 1..=4 {
+        let target_rx = rx + (direction.x * distance as f32).round() as i32;
+        let target_ry = ry + (direction.y * distance as f32).round() as i32;
+        if let Some((center, _, _)) = lake_for_region(target_rx,target_ry,settings) {
+            if center.distance_squared(start) > 18.0 * 18.0 {
+                end = center;
+                ends_in_lake = true;
+                break;
+            }
+        }
+    }
+
+    let length = (end - start).length().max(1.0);
+    Some(RiverRoute {
+        start,
+        end,
+        direction: (end - start) / length,
+        phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
+        meander:(10.0+random01(seed.wrapping_add(31))*20.0)*settings.river_sinuosity,
+        width_start:(if starts_in_lake{2.8}else{1.4})*settings.river_width,
+        width_end:(if ends_in_lake{3.8}else{2.0})*settings.river_width,
+        seed,
+    })
+}
+
+fn river_point(route: RiverRoute, t: f32) -> Vec2 {
+    let t = t.clamp(0.0, 1.0);
+    let base = route.start + (route.end - route.start) * t;
+    let perpendicular = vec2(-route.direction.y, route.direction.x);
+    let envelope = (t * std::f32::consts::PI).sin();
+    let broad_curve = (t * std::f32::consts::TAU + route.phase).sin();
+    let small_curve = (t * std::f32::consts::TAU * 2.7 + route.phase * 1.7).sin();
+    base + perpendicular * envelope * (
+        broad_curve * route.meander + small_curve * route.meander * 0.22
+    )
+}
+
+fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
+    let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
+    let amplitude = route.meander * 1.22 + 4.0;
+
+    // Rejeita rapidamente células fora da caixa do rio antes de medir a curva.
+    let min_x = route.start.x.min(route.end.x) - amplitude - 3.0;
+    let max_x = route.start.x.max(route.end.x) + amplitude + 3.0;
+    let min_y = route.start.y.min(route.end.y) - amplitude - 3.0;
+    let max_y = route.start.y.max(route.end.y) + amplitude + 3.0;
+    if point.x < min_x || point.x > max_x || point.y < min_y || point.y > max_y {
+        return false;
+    }
+
+    let mut previous = route.start;
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let current = river_point(route, t);
+        let width = route.width_start
+            + (route.width_end - route.width_start) * t
+            + (random01(route.seed.wrapping_add(step * 19)) - 0.5) * 0.30;
+        if segment_distance_squared(point, previous, current) <= width * width {
+            return true;
+        }
+        previous = current;
+    }
+    false
+}
+
+// Prepara os elementos hidrográficos uma única vez por chunk, em vez de
+// recalcular as mesmas regiões para cada célula. A margem cobre rios que
+// começam fora do chunk e atravessam sua área.
+fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
+    let margin_a = a.meander.abs() * 1.3 + a.width_start.max(a.width_end);
+    let margin_b = b.meander.abs() * 1.3 + b.width_start.max(b.width_end);
+    if a.start.x.min(a.end.x) - margin_a > b.start.x.max(b.end.x) + margin_b
+        || b.start.x.min(b.end.x) - margin_b > a.start.x.max(a.end.x) + margin_a
+        || a.start.y.min(a.end.y) - margin_a > b.start.y.max(b.end.y) + margin_b
+        || b.start.y.min(b.end.y) - margin_b > a.start.y.max(a.end.y) + margin_a
+    {
+        return false;
+    }
+    fn orientation(p: Vec2, q: Vec2, r: Vec2) -> f32 {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    }
+    let mut a0 = river_point(a, 0.0);
+    let b0 = river_point(b, 0.0);
+    for i in 1..=16 {
+        let a1 = river_point(a, i as f32 / 16.0);
+        let mut previous_b = b0;
+        for j in 1..=16 {
+            let b1 = river_point(b, j as f32 / 16.0);
+            let o1 = orientation(a0, a1, previous_b);
+            let o2 = orientation(a0, a1, b1);
+            let o3 = orientation(previous_b, b1, a0);
+            let o4 = orientation(previous_b, b1, a1);
+            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+                // Cruzamentos muito perto das pontas sao tratados como juncoes.
+                let ta = i as f32 / 16.0;
+                let tb = j as f32 / 16.0;
+                if (ta > 0.10 && ta < 0.90) || (tb > 0.10 && tb < 0.90) {
+                    return true;
+                }
+            }
+            previous_b = b1;
+        }
+        a0 = a1;
+    }
+    false
+}
+
+fn water_features_for_chunk(
+    chunk_x: i32,
+    chunk_y:i32,
+    settings:&WaterSettings,
+)->(Vec<(Vec2,f32,f32)>,Vec<RiverRoute>){
+    let first_gx = chunk_x * CHUNK_CELLS;
+    let last_gx = first_gx + CHUNK_CELLS - 1;
+    let first_gy = chunk_y * CHUNK_CELLS;
+    let last_gy = first_gy + CHUNK_CELLS - 1;
+    let region_cells=WATER_REGION_CELLS*settings.distance;
+    let min_rx=(first_gx as f32/region_cells).floor() as i32; let max_rx=(last_gx as f32/region_cells).floor() as i32;
+    let min_ry=(first_gy as f32/region_cells).floor() as i32; let max_ry=(last_gy as f32/region_cells).floor() as i32;
+
+    let mut lakes = Vec::new();
+    for ry in (min_ry - 1)..=(max_ry + 1) {
+        for rx in (min_rx - 1)..=(max_rx + 1) {
+            if let Some(lake) = lake_for_region(rx,ry,settings) {
+                lakes.push(lake);
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    // A busca acompanha o comprimento dos rios para incluir cursos que
+    // atravessam o chunk mesmo quando nascem em regioes vizinhas.
+    let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
+    for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
+        for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
+            if let Some(route) = river_for_region(rx, ry, settings) {
+                candidates.push(route);
+            }
+        }
+    }
+
+    // Prioridade deterministica por semente: quando dois cursos se cruzariam,
+    // preserva-se um deles. Isso evita cruzamentos acidentais sem depender
+    // da ordem em que os chunks sao carregados.
+    candidates.sort_by_key(|route| route.seed);
+    let mut rivers: Vec<RiverRoute> = Vec::new();
+    for candidate in candidates {
+        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) {
+            rivers.push(candidate);
+        }
+    }
+    (lakes, rivers)
+}
+
+fn is_water_shape_cell(
+    gx: i32,
+    gy: i32,
+    lakes: &[(Vec2, f32, f32)],
+    rivers: &[RiverRoute],
+    settings: &WaterSettings,
+) -> bool {
+    for &(center, radius_x, radius_y) in lakes {
+        if lake_contains(gx, gy, center, radius_x, radius_y, settings.lake_sinuosity) {
+            return true;
+        }
+    }
+    for &route in rivers {
+        if river_contains(gx, gy, route) {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
+    let mut mesh = Mesh {
+        vertices: Vec::with_capacity(water_cells.len() * 4),
+        indices: Vec::with_capacity(water_cells.len() * 6),
+        texture: None,
+    };    let water_color = Color::from_rgba(48, 132, 176, 255);
+    for &(gx, gy) in water_cells {
+        let x0 = gx as f32 * ROCK_GRID;
+        let x1 = x0 + ROCK_GRID;
+        let z0 = gy as f32 * ROCK_GRID;
+        let z1 = z0 + ROCK_GRID;
+        add_quad(&mut mesh, [
+            vec3(x0, WATER_SURFACE_HEIGHT, z0), vec3(x0, WATER_SURFACE_HEIGHT, z1),
+            vec3(x1, WATER_SURFACE_HEIGHT, z1), vec3(x1, WATER_SURFACE_HEIGHT, z0),
+        ], water_color);
+    }
+    mesh
+}
+
+fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->Chunk{
     let mut rocks = Vec::new();
+    let mut water_cells = Vec::new();
+    let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x,chunk_y,water_settings);
     for ly in 0..CHUNK_CELLS {
         for lx in 0..CHUNK_CELLS {
             let gx = chunk_x * CHUNK_CELLS + lx;
             let gy = chunk_y * CHUNK_CELLS + ly;
-            if !is_rock_cell(gx, gy, settings) { continue; }
+            if !is_rock_cell(gx, gy, settings) {
+                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
+                    water_cells.push((gx, gy));
+                }
+                continue;
+            }
             let seed = (gx as u32).wrapping_mul(73856093)
                 ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
             let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
@@ -378,7 +709,8 @@ fn generate_chunk(chunk_x: i32, chunk_y: i32, settings: &GenerationSettings) -> 
         }
     }
     let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings);
-    Chunk { rocks, mesh }
+    let water_mesh = build_water_mesh(&water_cells);
+    Chunk { rocks, mesh, water_mesh }
 }
 
 fn update_loaded_chunks(
@@ -386,7 +718,8 @@ fn update_loaded_chunks(
     half_view_width: f32,
     half_view_height: f32,
     chunks: &mut HashMap<(i32, i32), Chunk>,
-    settings: &GenerationSettings,
+    settings:&GenerationSettings,
+    water_settings:&WaterSettings,
 ) {
     // Mantém somente os chunks que cobrem a área visível, sem margem extra.
     let min_x = ((camera_center.x - half_view_width) / CHUNK_SIZE).floor() as i32;
@@ -397,7 +730,7 @@ fn update_loaded_chunks(
     chunks.retain(|&(x, y), _| x >= min_x && x <= max_x && y >= min_y && y <= max_y);
     for y in min_y..=max_y {
         for x in min_x..=max_x {
-            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x, y, settings));
+            chunks.entry((x, y)).or_insert_with(|| generate_chunk(x,y,settings,water_settings));
         }
     }
 }
@@ -417,7 +750,7 @@ fn window_conf() -> Conf {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 27], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -436,7 +769,7 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, label) in ["Formacoes de pedras", "Camera"].iter().enumerate() {
+    for (i, label) in ["Formacoes de pedras", "Camera", "Corpos d'água"].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == i;
         let hover = rect.contains(vec2(mx, my));
@@ -447,8 +780,19 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = i;
-            *focused = if i == 0 { 0 } else { 4 };
+            *focused=match i{0=>0,1=>4,_=>19};
             *scroll = 0.0;
+        }
+    }
+
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else { 70.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else { 8 };
+    let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
+    *scroll = (*scroll).clamp(0.0, max_scroll);
+    if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
+        let (_, wheel_y) = mouse_wheel();
+        if wheel_y != 0.0 {
+            *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
         }
     }
 
@@ -466,18 +810,9 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             "Define a influencia das grandes formas no terreno.", "Define a influencia das formas de tamanho medio.",
             "Define a influencia dos detalhes e recortes finos.", "Exige mais ou menos celulas rochosas vizinhas para manter a pedra."];
         const FIELD_MAP: [usize; 15] = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-        let row_height = 64.0;
-        let max_scroll = (15.0 * row_height - list_height).max(0.0);
-        *scroll = scroll.clamp(0.0, max_scroll);
-        if my >= list_top && my <= list_bottom {
-            let (_, wheel_y) = mouse_wheel();
-            if wheel_y != 0.0 {
-                *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
-            }
-        }
         for i in 0..15 {
             let y = list_top + i as f32 * row_height - *scroll;
-            if y + row_height < list_top || y > list_bottom { continue; }
+            if y < list_top || y + row_height > list_bottom { continue; }
             let field = FIELD_MAP[i];
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(labels[i], content_x, y + 23.0, 21.0, WHITE);
@@ -493,15 +828,16 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             if clicked && rect.contains(vec2(mx, my)) { *focused = field; }
         }
         draw_text("Role para ver todos os parametros e suas descricoes", content_x, button_y - 15.0, 15.0, LIGHTGRAY);
-    } else {
-        draw_text("Camera", content_x, 58.0, 30.0, WHITE);
+    } else if *page==1 {
+        draw_text("Camera",content_x,58.0,30.0,WHITE);
         draw_text("Configure a movimentacao e os limites de zoom.", content_x, 88.0, 17.0, LIGHTGRAY);
         let labels = ["Velocidade de movimento", "Zoom minimo", "Zoom maximo", "Avanco do zoom"];
         let descriptions = ["Velocidade de deslocamento da camera.", "Menor nivel de zoom permitido.",
             "Maior nivel de zoom permitido.", "Variacao do zoom a cada passo do scroll."];
         for i in 0..4 {
             let index = 4 + i;
-            let y = 145.0 + i as f32 * 105.0;
+            let y = list_top + i as f32 * row_height - *scroll;
+            if y < list_top || y + row_height > list_bottom { continue; }
             draw_text(labels[i], content_x, y + 8.0, 23.0, WHITE);
             draw_text(descriptions[i], content_x, y + 35.0, 17.0, GRAY);
             let rect = Rect::new(input_x, y - 14.0, input_w, 48.0);
@@ -515,6 +851,17 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
             draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
+    } else {
+        draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
+        draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
+        let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
+        let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
+        for i in 0..8 { let index=19+i; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+            draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
+            let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
+            if clicked&&rect.contains(vec2(mx,my)){*focused=index;}
+        }
     }
 
     for ch in std::iter::from_fn(get_char_pressed) {
@@ -523,8 +870,7 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
         }
     }
     if is_key_pressed(KeyCode::Backspace) { fields[*focused].pop(); }
-    let save_rect = Rect::new(content_x, button_y, 150.0, 42.0);
-    let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 42.0);
+    let save_rect = Rect::new(content_x, button_y, 150.0, 42.0);    let reset_rect = Rect::new(content_x + 166.0, button_y, 150.0, 42.0);
     draw_rectangle(save_rect.x, save_rect.y, save_rect.w, save_rect.h, Color::from_rgba(42, 125, 76, 255));
     draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 29.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
@@ -539,12 +885,13 @@ fn draw_dev_menu(fields: &mut [String; 19], focused: &mut usize, page: &mut usiz
 async fn main() {
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
-    let mut settings = load_generation_settings();
-    let mut camera_settings = load_camera_settings();
+    let mut settings=load_generation_settings();
+    let mut camera_settings=load_camera_settings();
+    let mut water_settings=load_water_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &settings, &water_settings);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -560,6 +907,8 @@ async fn main() {
         settings.region_scale.to_string(), settings.broad_weight.to_string(),
         settings.medium_weight.to_string(), settings.detail_weight.to_string(),
         settings.cellular_neighbors.to_string(),
+        water_settings.lake_rarity.to_string(),water_settings.river_rarity.to_string(),water_settings.river_width.to_string(),
+        water_settings.river_length.to_string(),water_settings.distance.to_string(),water_settings.river_sinuosity.to_string(), water_settings.lake_size.to_string(), water_settings.lake_sinuosity.to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -583,7 +932,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -630,6 +979,11 @@ async fn main() {
             if visible && !chunk.mesh.indices.is_empty() {
                 draw_mesh(&chunk.mesh);
             }
+            // A agua fica ligeiramente acima do solo e e desenhada depois
+            // das pedras para nao ser encoberta por superficies coplanares.
+            if visible && !chunk.water_mesh.indices.is_empty() {
+                draw_mesh(&chunk.water_mesh);
+            }
         }
 
         // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
@@ -670,14 +1024,9 @@ async fn main() {
                         if let Some(v) = parsed {
                             let valid = v.iter().all(|x| x.is_finite())
                                 && v[0] > 0.0 && v[1] > 0.0 && (0.0..=1.0).contains(&v[2])
-                                && v[3] > 0.0 && v[3] <= 10000.0
-                                && (0.5..=2.5).contains(&v[4]) && (0.5..=3.0).contains(&v[5])
-                                && (0.0..=1.0).contains(&v[6]) && (0.0..=2.0).contains(&v[7])
-                                && (0.0..=1.0).contains(&v[8])
-                                && (0.0..=30.0).contains(&v[9]) && (0.0001..=0.05).contains(&v[10])
-                                && (0.0..=1.0).contains(&v[11]) && (0.0..=1.0).contains(&v[12])
-                                && (0.0..=1.0).contains(&v[13]) && (1.0..=8.0).contains(&v[14])
-                                && v[11] + v[12] + v[13] > 0.0;
+                                && v[3] > 0.0 && v[4] > 0.0 && v[5] > 0.0
+                                && (0.0..=1.0).contains(&v[6]) && (0.0..=1.0).contains(&v[8])
+                                && v[10] > 0.0 && v[11] + v[12] + v[13] != 0.0;
                             if valid {
                                 let updated = GenerationSettings {
                                     broad:v[0], detail:v[1], island_threshold:v[2], rock_height:v[3],
@@ -690,25 +1039,31 @@ async fn main() {
                                     Ok(()) => {
                                         settings = updated;
                                         chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
                                         menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
                                     }
                                     Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
                                 }
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
+                    } else if selected_page==2 {
+                        let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
+                        if let Some(v)=parsed {
+                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
+                            if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
+                                match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
+                            } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
+                        } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
                     } else {
                         let parsed: Option<[f32; 4]> = (|| Some([
                             draft_fields[4].parse().ok()?, draft_fields[5].parse().ok()?,
                             draft_fields[6].parse().ok()?, draft_fields[7].parse().ok()?,
                         ]))();
                         if let Some(v) = parsed {
-                            if v.iter().all(|x| x.is_finite()) && v[0] > 0.0 && v[0] <= 10000.0
-                                && v[1] > 0.0 && v[1] <= 10.0 && v[2] > v[1] && v[2] <= 10.0
-                                && v[3] > 0.0 && v[3] <= 10.0 {
+                            if v.iter().all(|x| x.is_finite()) && v[0] > 0.0
+                                && v[1] > 0.0 && v[2] > v[1] && v[3] > 0.0 {
                                 let updated = CameraSettings { move_speed:v[0], min_zoom:v[1], max_zoom:v[2], zoom_step:v[3] };
-                                match save_settings(&settings, &updated) {
-                                    Ok(()) => {
+                                match save_settings(&settings, &updated) {                                    Ok(()) => {
                                         camera_settings = updated;
                                         zoom = zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
                                         target_zoom = target_zoom.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
@@ -742,11 +1097,20 @@ async fn main() {
                                 draft_fields[17] = settings.detail_weight.to_string();
                                 draft_fields[18] = settings.cellular_neighbors.to_string();
                                 chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &settings, &water_settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
                             Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
                         }
+                    } else if selected_page==2 {
+                        let defaults=WaterSettings::default();
+                        match save_water_settings(&defaults){Ok(())=>{
+                            water_settings=defaults;
+                            draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
+                            draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
+                            chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&settings,&water_settings);
+                            menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
+                        },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
                         let defaults = CameraSettings::default();
                         match save_settings(&settings, &defaults) {
