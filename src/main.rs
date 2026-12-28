@@ -1000,7 +1000,7 @@ fn river_point(route: RiverRoute, t: f32) -> Vec2 {
     )
 }
 
-fn river_contains(gx: i32, gy: i32, route: RiverRoute, biome_width_scale: f32) -> bool {
+fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
     let amplitude = route.meander * 1.22 + 4.0;
 
@@ -1013,6 +1013,9 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute, biome_width_scale: f32) -
         return false;
     }
 
+    // A amostragem local só acontece depois do teste da caixa delimitadora,
+    // reduzindo o custo para células distantes do curso.
+    let biome_width_scale = local_water_shape_scale(gx, gy, true);
     let mut previous = route.start;
     for step in 1..=20 {
         let t = step as f32 / 20.0;
@@ -1126,14 +1129,19 @@ fn is_water_shape_cell(
     settings: &WaterSettings,
 ) -> bool {
     for &(center, radius_x, radius_y) in lakes {
+        // Evita amostrar o bioma para células muito distantes do lago.
+        let dx = (gx as f32 + 0.5 - center.x).abs();
+        let dy = (gy as f32 + 0.5 - center.y).abs();
+        if dx > radius_x * 1.6 || dy > radius_y * 1.6 {
+            continue;
+        }
         let lake_scale = local_water_shape_scale(gx, gy, false);
         if lake_contains(gx, gy, center, radius_x * lake_scale, radius_y * lake_scale, settings.lake_sinuosity) {
             return true;
         }
     }
     for &route in rivers {
-        let river_scale = local_water_shape_scale(gx, gy, true);
-        if river_contains(gx, gy, route, river_scale) {
+        if river_contains(gx, gy, route) {
             return true;
         }
     }
