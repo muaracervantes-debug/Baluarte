@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, scattered_stone_density, set_tree_density, tree_density, Biome};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, scattered_stone_density, set_tree_density, tree_density, set_biome_rock_size, biome_rock_size, set_biome_rock_frequency, biome_rock_frequency, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -702,8 +702,18 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     // Aumenta a frequência do ruído no bioma montanhoso para manter
     // as formações menores, sem alterar a escala dos demais biomas.
     let mountain_scale = 1.0 + 0.85 * mountain_influence;
+    let rock_size = biome_rock_size(Biome::Plains) * plains_influence
+        + biome_rock_size(Biome::Mountainous) * mountain_influence
+        + biome_rock_size(Biome::Woodland) * woodland_influence
+        + biome_rock_size(Biome::Stonefield) * stonefield_influence
+        + biome_rock_size(Biome::Swamp) * swamp_influence;
+    let rock_frequency = biome_rock_frequency(Biome::Plains) * plains_influence
+        + biome_rock_frequency(Biome::Mountainous) * mountain_influence
+        + biome_rock_frequency(Biome::Woodland) * woodland_influence
+        + biome_rock_frequency(Biome::Stonefield) * stonefield_influence
+        + biome_rock_frequency(Biome::Swamp) * swamp_influence;
     let broad_scale = (settings.broad * 0.22 / settings.mountain_size
-        * mountain_scale).clamp(0.003, 0.09);
+        * mountain_scale / rock_size.max(0.1)).clamp(0.003, 0.09);
     let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
     let broad = value_noise(wx * broad_scale, wy * broad_scale);
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
@@ -734,7 +744,10 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         + 0.11 * woodland_influence
         + 0.15 * swamp_influence
         - 0.10 * stonefield_influence;
-    let biome_threshold = (regional_threshold + biome_threshold_adjustment).clamp(0.36, 0.94);
+    // Frequência 1.0 preserva o padrão; valores maiores geram mais formações.
+    let frequency_adjustment = (1.0 - rock_frequency) * 0.18;
+    let biome_threshold = (regional_threshold + biome_threshold_adjustment
+        + frequency_adjustment).clamp(0.30, 0.97);
 
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
@@ -1658,9 +1671,30 @@ fn save_tree_density(density: f32) -> std::io::Result<()> {
     std::fs::write("tree_density.cfg", format!("{:.1}\n", density * 100.0))
 }
 
+fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
+    let mut sizes = [1.0; 5];
+    let mut frequencies = [1.0; 5];
+    if let Ok(contents) = std::fs::read_to_string("biome_rock_settings.cfg") {
+        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        for i in 0..5 {
+            if let Some(value) = values.get(i).copied().filter(|v| v.is_finite() && (0.1..=5.0).contains(v)) { sizes[i] = value; }
+            if let Some(value) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=3.0).contains(v)) { frequencies[i] = value; }
+        }
+    }
+    (sizes, frequencies)
+}
+
+fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io::Result<()> {
+    let mut contents = String::new();
+    for value in sizes.iter().chain(frequencies.iter()) {
+        contents.push_str(&format!("{value:.3}\\n"));
+    }
+    std::fs::write("biome_rock_settings.cfg", contents)
+}
+
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 30], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1695,8 +1729,8 @@ fn draw_dev_menu(fields: &mut [String; 30], focused: &mut usize, page: &mut usiz
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 90.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 3 } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 13 } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1774,17 +1808,29 @@ fn draw_dev_menu(fields: &mut [String; 30], focused: &mut usize, page: &mut usiz
         }
     } else if *page == 4 {
         draw_text("Biomas", content_x, 58.0, 30.0, WHITE);
-        draw_text("Ajuste o tamanho dos biomas e a quantidade de elementos naturais.", content_x, 88.0, 17.0, LIGHTGRAY);
-        for (index, (label, description)) in [
+        draw_text("Ajuste os biomas e as formações rochosas individualmente.", content_x, 88.0, 17.0, LIGHTGRAY);
+        let labels = [
             ("Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
             ("Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
-            ("Quantidade de arvores", "Densidade geral de arvores, preservando as proporcoes dos biomas (0 a 100%)."),
-        ].iter().enumerate() {
+            ("Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
+            ("Tamanho das montanhas em Planícies", "Multiplicador do tamanho (0.1 a 5)."),
+            ("Frequência das montanhas em Planícies", "Densidade das formações (0 a 3; padrão 1)."),
+            ("Tamanho das montanhas em Regiões montanhosas", "Multiplicador do tamanho (0.1 a 5)."),
+            ("Frequência das montanhas em Regiões montanhosas", "Densidade das formações (0 a 3; padrão 1)."),
+            ("Tamanho das montanhas em Bosque", "Multiplicador do tamanho (0.1 a 5)."),
+            ("Frequência das montanhas em Bosque", "Densidade das formações (0 a 3; padrão 1)."),
+            ("Tamanho das montanhas em Campo de pedra", "Multiplicador do tamanho (0.1 a 5)."),
+            ("Frequência das montanhas em Campo de pedra", "Densidade das formações (0 a 3; padrão 1)."),
+            ("Tamanho das montanhas em Pântano", "Multiplicador do tamanho (0.1 a 5)."),
+            ("Frequência das montanhas em Pântano", "Densidade das formações (0 a 3; padrão 1)."),
+        ];
+        for (index, (label, description)) in labels.iter().enumerate() {
             let field_index = 27 + index;
-            let y = list_top + index as f32 * row_height;
-            let rect = Rect::new(input_x, y + 5.0, input_w, 42.0);
-            draw_text(label, content_x, y + 23.0, 22.0, WHITE);
-            draw_text(description, content_x, y + 51.0, 15.0, GRAY);
+            let y = list_top + index as f32 * row_height - *scroll;
+            if y < list_top || y + row_height > list_bottom { continue; }
+            let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
+            draw_text(label, content_x, y + 19.0, 19.0, WHITE);
+            draw_text(description, content_x, y + 43.0, 14.0, GRAY);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
                 if *focused == field_index { Color::from_rgba(55, 76, 101, 255) }
@@ -1792,7 +1838,7 @@ fn draw_dev_menu(fields: &mut [String; 30], focused: &mut usize, page: &mut usiz
                 else { Color::from_rgba(39, 44, 54, 255) });
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == field_index { SKYBLUE } else { GRAY });
-            draw_text(&fields[field_index], rect.x + 10.0, rect.y + 29.0, 22.0, WHITE);
+            draw_text(&fields[field_index], rect.x + 10.0, rect.y + 27.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = field_index; }
         }
     } else {
@@ -1985,6 +2031,7 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
+    let (initial_rock_sizes, initial_rock_frequencies) = load_biome_rock_settings();
     let mut draft_fields = [
         settings.broad.to_string(), settings.detail.to_string(),
         settings.island_threshold.to_string(), settings.rock_height.to_string(),
@@ -2001,6 +2048,11 @@ async fn main() {
         load_biome_size().to_string(),
         (load_scattered_stone_density() * 100.0).to_string(),
         (load_tree_density() * 100.0).to_string(),
+        initial_rock_sizes[0].to_string(), initial_rock_frequencies[0].to_string(),
+        initial_rock_sizes[1].to_string(), initial_rock_frequencies[1].to_string(),
+        initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(),
+        initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(),
+        initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -2186,33 +2238,44 @@ async fn main() {
                         let size = draft_fields[27].parse::<f32>().ok();
                         let density_percent = draft_fields[28].parse::<f32>().ok();
                         let tree_percent = draft_fields[29].parse::<f32>().ok();
-                        if let (Some(size), Some(density_percent), Some(tree_percent)) = (size, density_percent, tree_percent) {
+                        let parsed_rock: Option<([f32; 5], [f32; 5])> = (|| {
+                            let mut sizes = [0.0; 5];
+                            let mut frequencies = [0.0; 5];
+                            for i in 0..5 {
+                                sizes[i] = draft_fields[30 + i * 2].parse().ok()?;
+                                frequencies[i] = draft_fields[31 + i * 2].parse().ok()?;
+                            }
+                            Some((sizes, frequencies))
+                        })();
+                        if let (Some(size), Some(density_percent), Some(tree_percent), Some((rock_sizes, rock_frequencies))) = (size, density_percent, tree_percent, parsed_rock) {
+                            let rock_valid = rock_sizes.iter().all(|v| v.is_finite() && (0.1..=5.0).contains(v))
+                                && rock_frequencies.iter().all(|v| v.is_finite() && (0.0..=3.0).contains(v));
                             if size.is_finite() && size > 0.0 && density_percent.is_finite()
                                 && (0.0..=100.0).contains(&density_percent)
-                                && tree_percent.is_finite() && (0.0..=100.0).contains(&tree_percent)
-                            {
+                                && tree_percent.is_finite() && (0.0..=100.0).contains(&tree_percent) && rock_valid {
                                 let density = density_percent / 100.0;
                                 let new_tree_density = tree_percent / 100.0;
-                                match save_biome_size(size).and_then(|_| save_scattered_stone_density(density)).and_then(|_| save_tree_density(new_tree_density)) {
+                                match save_biome_size(size).and_then(|_| save_scattered_stone_density(density))
+                                    .and_then(|_| save_tree_density(new_tree_density))
+                                    .and_then(|_| save_biome_rock_settings(&rock_sizes, &rock_frequencies)) {
                                     Ok(()) => {
-                                        biome_size = size;
-                                        stone_density = density;
-                                        trees_density = new_tree_density;
-                                        set_biome_size(biome_size);
-                                        set_scattered_stone_density(stone_density);
-                                        set_tree_density(trees_density);
-                                        draft_fields[29] = (trees_density * 100.0).to_string();
+                                        biome_size = size; stone_density = density; trees_density = new_tree_density;
+                                        set_biome_size(biome_size); set_scattered_stone_density(stone_density); set_tree_density(trees_density);
+                                        for i in 0..5 {
+                                            let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
+                                            set_biome_rock_size(biome, rock_sizes[i]);
+                                            set_biome_rock_frequency(biome, rock_frequencies[i]);
+                                        }
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
-                                        in_progress_chunks.clear();
-                                        chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                        in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
                                         update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
                                 }
-                            } else { menu_status = "Tamanho deve ser positivo; pedras entre 0 e 100.".to_owned(); }
-                        } else { menu_status = "Preencha os tres campos com numeros validos.".to_owned(); }
+                            } else { menu_status = "Valores invalidos: tamanho dos biomas positivo, pedras/arvores 0-100, tamanho das montanhas 0.1-5 e frequencia 0-3.".to_owned(); }
+                        } else { menu_status = "Preencha todos os campos dos biomas com numeros validos.".to_owned(); }
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
@@ -2285,7 +2348,9 @@ async fn main() {
                         let default_size = 2.0;
                         let default_density = 0.08;
                         let default_tree_density = 0.08;
-                        match save_biome_size(default_size).and_then(|_| save_scattered_stone_density(default_density)).and_then(|_| save_tree_density(default_tree_density)) {
+                        let default_rock_sizes = [1.0; 5];
+                        let default_rock_frequencies = [1.0; 5];
+                        match save_biome_size(default_size).and_then(|_| save_scattered_stone_density(default_density)).and_then(|_| save_tree_density(default_tree_density)).and_then(|_| save_biome_rock_settings(&default_rock_sizes, &default_rock_frequencies)) {
                             Ok(()) => {
                                 biome_size = default_size;
                                 stone_density = default_density;
@@ -2296,6 +2361,11 @@ async fn main() {
                                 set_biome_size(biome_size);
                                 set_scattered_stone_density(stone_density);
                                 set_tree_density(trees_density);
+                                for biome in [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp] {
+                                    set_biome_rock_size(biome, 1.0);
+                                    set_biome_rock_frequency(biome, 1.0);
+                                }
+                                for i in 0..5 { draft_fields[30 + i * 2] = "1".to_owned(); draft_fields[31 + i * 2] = "1".to_owned(); }
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
