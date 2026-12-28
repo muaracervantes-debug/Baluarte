@@ -239,16 +239,16 @@ fn build_chunk_mesh(
         let top = settings.rock_height;
         let side = Color::new(rock.color.r * 0.62, rock.color.g * 0.62, rock.color.b * 0.62, rock.color.a);
 
-        if !rock_mask[(ly * MASK_WIDTH + lx - 1) as usize] {
+        if !rock_mask[ly as usize * MASK_WIDTH + (lx - 1) as usize] {
             add_quad(&mut mesh, [vec3(x0,bottom,z0), vec3(x0,bottom,z1), vec3(x0,top,z1), vec3(x0,top,z0)], side);
         }
-        if !rock_mask[(ly * MASK_WIDTH + lx + 1) as usize] {
+        if !rock_mask[ly as usize * MASK_WIDTH + (lx + 1) as usize] {
             add_quad(&mut mesh, [vec3(x1,bottom,z1), vec3(x1,bottom,z0), vec3(x1,top,z0), vec3(x1,top,z1)], side);
         }
-        if !rock_mask[((ly - 1) * MASK_WIDTH + lx) as usize] {
+        if !rock_mask[(ly - 1) as usize * MASK_WIDTH + lx as usize] {
             add_quad(&mut mesh, [vec3(x1,bottom,z0), vec3(x0,bottom,z0), vec3(x0,top,z0), vec3(x1,top,z0)], side);
         }
-        if !rock_mask[((ly + 1) * MASK_WIDTH + lx) as usize] {
+        if !rock_mask[(ly + 1) as usize * MASK_WIDTH + lx as usize] {
             add_quad(&mut mesh, [vec3(x0,bottom,z1), vec3(x1,bottom,z1), vec3(x1,top,z1), vec3(x0,top,z1)], side);
         }
     }
