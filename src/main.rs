@@ -1687,7 +1687,7 @@ fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
 fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in sizes.iter().chain(frequencies.iter()) {
-        contents.push_str(&format!("{value:.3}\\n"));
+        contents.push_str(&format!("{value:.3}\n"));
     }
     std::fs::write("biome_rock_settings.cfg", contents)
 }
@@ -2014,6 +2014,12 @@ async fn main() {
     set_scattered_stone_density(stone_density);
     let mut trees_density = load_tree_density();
     set_tree_density(trees_density);
+    let (initial_rock_sizes, initial_rock_frequencies) = load_biome_rock_settings();
+    for i in 0..5 {
+        let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
+        set_biome_rock_size(biome, initial_rock_sizes[i]);
+        set_biome_rock_frequency(biome, initial_rock_frequencies[i]);
+    }
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -2031,7 +2037,6 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
-    let (initial_rock_sizes, initial_rock_frequencies) = load_biome_rock_settings();
     let mut draft_fields = [
         settings.broad.to_string(), settings.detail.to_string(),
         settings.island_threshold.to_string(), settings.rock_height.to_string(),
