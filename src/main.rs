@@ -756,9 +756,9 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
     Chunk { mesh, water_mesh }
 }
 
-// Enfileira chunks novos e gera somente um por frame. Isso impede que uma
-// mudança grande de zoom bloqueie o loop principal por um lote inteiro.
-// A fila é atualizada conforme os limites visíveis mudam.
+// Enfileira chunks novos e gera um pequeno lote por frame, priorizando
+// os mais próximos do centro da câmera para preencher primeiro a região útil.
+const MAX_CHUNKS_PER_FRAME: usize = 3;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -788,14 +788,31 @@ fn update_loaded_chunks(
         }
     }
 
-    // Descarta solicitações que ficaram fora da câmera antes de gastar CPU nelas.
-    while let Some((x, y)) = pending.pop_front() {
+    // Reordena a fila a cada atualização: se a câmera se mover, os chunks
+    // mais próximos do centro passam a ter prioridade.
+    pending.make_contiguous().sort_by(|a, b| {
+        let distance = |&(x, y): &(i32, i32)| {
+            let center = vec2(
+                (x as f32 + 0.5) * CHUNK_SIZE,
+                (y as f32 + 0.5) * CHUNK_SIZE,
+            );
+            center.distance_squared(camera_center)
+        };
+        distance(a).total_cmp(&distance(b))
+    });
+
+    // Gera até três chunks por chamada, descartando pedidos obsoletos.
+    let mut generated = 0;
+    while generated < MAX_CHUNKS_PER_FRAME {
+        let Some((x, y)) = pending.pop_front() else { break };
         queued.remove(&(x, y));
+
         if x < min_x || x > max_x || y < min_y || y > max_y || chunks.contains_key(&(x, y)) {
             continue;
         }
+
         chunks.insert((x, y), generate_chunk(x, y, settings, water_settings));
-        break;
+        generated += 1;
     }
 
     // Se o cache exceder o orçamento, remove primeiro os chunks mais distantes
