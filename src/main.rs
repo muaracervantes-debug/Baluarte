@@ -812,8 +812,8 @@ fn update_loaded_chunks(
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
     // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
     while let Ok(result) = completed_rx.try_recv() {
-        in_progress.remove(&(result.x, result.y));
         if result.epoch == generation_epoch {
+            in_progress.remove(&(result.x, result.y));
             chunks.insert((result.x, result.y), result.data.into_chunk());
         }
     }
@@ -1244,7 +1244,15 @@ async fn main() {
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
-                                match save_water_settings(&updated){Ok(())=>{water_settings=updated;chunks.clear();pending_chunks.clear();queued_chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks, &mut queued_chunks, &settings, &water_settings);menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();},Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
+                                match save_water_settings(&updated){Ok(())=>{
+                                    water_settings=updated;
+                                    generation_epoch=generation_epoch.wrapping_add(1);
+                                    generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                    in_progress_chunks.clear();
+                                    chunks.clear();pending_chunks.clear();queued_chunks.clear();
+                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
+                                    menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();
+                                },Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
                         } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
                     } else {
@@ -1292,9 +1300,6 @@ async fn main() {
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
-                                generation_epoch = generation_epoch.wrapping_add(1);
-                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
-                                in_progress_chunks.clear();
                                 chunks.clear();
                                 pending_chunks.clear(); queued_chunks.clear();
                                 update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
@@ -1308,7 +1313,11 @@ async fn main() {
                             water_settings=defaults;
                             draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
                             draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
-                            chunks.clear();update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
+                            generation_epoch=generation_epoch.wrapping_add(1);
+                            generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                            in_progress_chunks.clear();
+                            chunks.clear();pending_chunks.clear();queued_chunks.clear();
+                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
                             menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
