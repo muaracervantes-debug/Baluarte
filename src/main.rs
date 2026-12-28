@@ -383,36 +383,52 @@ fn add_colored_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], colors: [Color; 4]) 
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
-// Chão contínuo em uma grade fina: as cores nos vértices são interpoladas
-// pela GPU, mantendo transições suaves entre biomas e entre chunks.
+// Chão contínuo em uma grade compartilhada. Cada vértice calcula a cor
+// uma única vez, em vez de recalcular os quatro cantos de cada quad.
 fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
-    const SUBDIVISIONS: i32 = 16;
+    const SUBDIVISIONS: usize = 16;
+    const ROW_WIDTH: usize = SUBDIVISIONS + 1;
+    let vertex_count = ROW_WIDTH * ROW_WIDTH;
+    let quad_count = SUBDIVISIONS * SUBDIVISIONS;
     let mut mesh = CpuMesh {
-        vertices: Vec::with_capacity((SUBDIVISIONS * SUBDIVISIONS * 4) as usize),
-        indices: Vec::with_capacity((SUBDIVISIONS * SUBDIVISIONS * 6) as usize),
+        vertices: Vec::with_capacity(vertex_count),
+        indices: Vec::with_capacity(quad_count * 6),
     };
+
     let cell_size = CHUNK_SIZE / SUBDIVISIONS as f32;
     let left = chunk_x as f32 * CHUNK_SIZE;
     let top = chunk_y as f32 * CHUNK_SIZE;
 
-    for y in 0..SUBDIVISIONS {
-        for x in 0..SUBDIVISIONS {
-            let x0 = left + x as f32 * cell_size;
-            let x1 = x0 + cell_size;
-            let z0 = top + y as f32 * cell_size;
-            let z1 = z0 + cell_size;
-            let colors = [
-                biome_ground_color(x0, z0, 96),
-                biome_ground_color(x0, z1, 96),
-                biome_ground_color(x1, z1, 96),
-                biome_ground_color(x1, z0, 96),
-            ];
-            add_colored_quad(&mut mesh, [
-                vec3(x0, -1.0, z0), vec3(x0, -1.0, z1),
-                vec3(x1, -1.0, z1), vec3(x1, -1.0, z0),
-            ], colors);
+    // Os vértices compartilhados reduzem as amostras de bioma de 1024 para 289
+    // por chunk e evitam duplicar vértices nas bordas dos quads.
+    for y in 0..=SUBDIVISIONS {
+        for x in 0..=SUBDIVISIONS {
+            let world_x = left + x as f32 * cell_size;
+            let world_z = top + y as f32 * cell_size;
+            let color = biome_ground_color(world_x, world_z, 96);
+            mesh.vertices.push(Vertex {
+                position: vec3(world_x, -1.0, world_z),
+                uv: Vec2::ZERO,
+                color: color.into(),
+                normal: vec4(0.0, 1.0, 0.0, 0.0),
+            });
         }
     }
+
+    // Mantém a mesma orientação dos triângulos da malha anterior.
+    for y in 0..SUBDIVISIONS {
+        for x in 0..SUBDIVISIONS {
+            let top_left = (y * ROW_WIDTH + x) as u16;
+            let bottom_left = top_left + ROW_WIDTH as u16;
+            let bottom_right = bottom_left + 1;
+            let top_right = top_left + 1;
+            mesh.indices.extend_from_slice(&[
+                top_left, bottom_left, bottom_right,
+                top_left, bottom_right, top_right,
+            ]);
+        }
+    }
+
     mesh
 }
 
