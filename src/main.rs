@@ -1,5 +1,6 @@
 use macroquad::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
 
 const DEFAULT_CAMERA_MOVE_SPEED: f32 = 1024.0;
 const DEFAULT_MIN_ZOOM: f32 = 0.05;
@@ -136,7 +137,44 @@ struct Chunk {
     water_mesh: Mesh,
 }
 
-fn add_quad(mesh: &mut Mesh, corners: [Vec3; 4], color: Color) {
+struct CpuMesh {
+    vertices: Vec<Vertex>,
+    indices: Vec<u16>,
+}
+
+impl CpuMesh {
+    fn into_mesh(self) -> Mesh {
+        Mesh { vertices: self.vertices, indices: self.indices, texture: None }
+    }
+}
+
+struct ChunkData {
+    mesh: CpuMesh,
+    water_mesh: CpuMesh,
+}
+
+struct ChunkGenerationTask {
+    x: i32,
+    y: i32,
+    epoch: u64,
+    settings: GenerationSettings,
+    water_settings: WaterSettings,
+}
+
+struct GeneratedChunk {
+    x: i32,
+    y: i32,
+    epoch: u64,
+    data: ChunkData,
+}
+
+impl ChunkData {
+    fn into_chunk(self) -> Chunk {
+        Chunk { mesh: self.mesh.into_mesh(), water_mesh: self.water_mesh.into_mesh() }
+    }
+}
+
+fn add_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], color: Color) {
     let base = mesh.vertices.len() as u16;
     let edge_a = corners[1] - corners[0];
     let edge_b = corners[2] - corners[0];
@@ -159,7 +197,7 @@ fn build_chunk_mesh(
     chunk_y: i32,
     settings: &GenerationSettings,
     rock_mask: &[bool],
-) -> Mesh {
+) -> CpuMesh {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     let cell_count = (CHUNK_CELLS * CHUNK_CELLS) as usize;
     let mut cells: Vec<Option<&Rock>> = vec![None; cell_count];
@@ -174,10 +212,9 @@ fn build_chunk_mesh(
     }
 
     let mut visited = vec![false; cell_count];
-    let mut mesh = Mesh {
+    let mut mesh = CpuMesh {
         vertices: Vec::with_capacity(rocks.len() * 18),
         indices: Vec::with_capacity(rocks.len() * 27),
-        texture: None,
     };
 
     for y in 0..CHUNK_CELLS {
@@ -671,11 +708,10 @@ fn is_water_shape_cell(
     false
 }
 
-fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
-    let mut mesh = Mesh {
+fn build_water_mesh(water_cells: &[(i32, i32)]) -> CpuMesh {
+    let mut mesh = CpuMesh {
         vertices: Vec::with_capacity(water_cells.len() * 4),
         indices: Vec::with_capacity(water_cells.len() * 6),
-        texture: None,
     };    let water_color = Color::from_rgba(48, 132, 176, 255);
     for &(gx, gy) in water_cells {
         let x0 = gx as f32 * ROCK_GRID;
@@ -690,7 +726,7 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> Mesh {
     mesh
 }
 
-fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->Chunk{
+fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->ChunkData{
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
     let mut rocks = Vec::new();
@@ -753,12 +789,12 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
     }
     let mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     let water_mesh = build_water_mesh(&water_cells);
-    Chunk { mesh, water_mesh }
+    ChunkData { mesh, water_mesh }
 }
 
-// Enfileira chunks novos e gera um pequeno lote por frame, priorizando
-// os mais próximos do centro da câmera para preencher primeiro a região útil.
-const MAX_CHUNKS_PER_FRAME: usize = 3;
+// A geração pesada roda em uma thread dedicada. A thread principal apenas
+// envia coordenadas/configurações e transforma os dados prontos em malhas GPU.
+const MAX_CHUNKS_IN_FLIGHT: usize = 6;
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -766,30 +802,43 @@ fn update_loaded_chunks(
     chunks: &mut HashMap<(i32, i32), Chunk>,
     pending: &mut VecDeque<(i32, i32)>,
     queued: &mut HashSet<(i32, i32)>,
-    settings:&GenerationSettings,
-    water_settings:&WaterSettings,
+    in_progress: &mut HashSet<(i32, i32)>,
+    generation_tx: &mpsc::Sender<ChunkGenerationTask>,
+    completed_rx: &mpsc::Receiver<GeneratedChunk>,
+    generation_epoch: u64,
+    settings: &GenerationSettings,
+    water_settings: &WaterSettings,
 ) {
+    // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
+    // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
+    while let Ok(result) = completed_rx.try_recv() {
+        in_progress.remove(&(result.x, result.y));
+        if result.epoch == generation_epoch {
+            chunks.insert((result.x, result.y), result.data.into_chunk());
+        }
+    }
+
     let min_x = ((camera_center.x - half_view_width) / CHUNK_SIZE).floor() as i32;
     let max_x = ((camera_center.x + half_view_width) / CHUNK_SIZE).floor() as i32;
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
-    // Mantém chunks recém-saídos da tela como cache para revisitas. O limite
-    // acompanha a área visível e reserva até 256 chunks adicionais.
     let visible_count = ((max_x - min_x + 1) as usize)
         .saturating_mul((max_y - min_y + 1) as usize);
 
     for y in min_y..=max_y {
         for x in min_x..=max_x {
             let key = (x, y);
-            if !chunks.contains_key(&key) && queued.insert(key) {
+            if !chunks.contains_key(&key)
+                && !in_progress.contains(&key)
+                && queued.insert(key)
+            {
                 pending.push_back(key);
             }
         }
     }
 
-    // Reordena a fila a cada atualização: se a câmera se mover, os chunks
-    // mais próximos do centro passam a ter prioridade.
+    // Atualiza a prioridade conforme a câmera se move.
     pending.make_contiguous().sort_by(|a, b| {
         let distance = |&(x, y): &(i32, i32)| {
             let center = vec2(
@@ -801,22 +850,33 @@ fn update_loaded_chunks(
         distance(a).total_cmp(&distance(b))
     });
 
-    // Gera até três chunks por chamada, descartando pedidos obsoletos.
-    let mut generated = 0;
-    while generated < MAX_CHUNKS_PER_FRAME {
+    // Mantém uma quantidade limitada de trabalho pendente no worker.
+    while in_progress.len() < MAX_CHUNKS_IN_FLIGHT {
         let Some((x, y)) = pending.pop_front() else { break };
         queued.remove(&(x, y));
 
-        if x < min_x || x > max_x || y < min_y || y > max_y || chunks.contains_key(&(x, y)) {
+        if x < min_x || x > max_x || y < min_y || y > max_y
+            || chunks.contains_key(&(x, y))
+            || in_progress.contains(&(x, y))
+        {
             continue;
         }
 
-        chunks.insert((x, y), generate_chunk(x, y, settings, water_settings));
-        generated += 1;
+        let task = ChunkGenerationTask {
+            x,
+            y,
+            epoch: generation_epoch,
+            settings: *settings,
+            water_settings: *water_settings,
+        };
+        if generation_tx.send(task).is_ok() {
+            in_progress.insert((x, y));
+        } else {
+            break;
+        }
     }
 
-    // Se o cache exceder o orçamento, remove primeiro os chunks mais distantes
-    // que não pertencem à área visível atual.
+    // Cache de chunks visitados: mantém os visíveis e até 256 adicionais.
     let retained_limit = visible_count.saturating_add(256);
     if chunks.len() > retained_limit {
         let mut evict: Vec<((i32, i32), f32)> = chunks.keys()
@@ -833,7 +893,6 @@ fn update_loaded_chunks(
         }
     }
 }
-
 
 
 fn window_conf() -> Conf {
@@ -987,13 +1046,41 @@ async fn main() {
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
     let mut queued_chunks: HashSet<(i32, i32)> = HashSet::new();
+    let mut in_progress_chunks: HashSet<(i32, i32)> = HashSet::new();
+    let mut generation_epoch = 0_u64;
+    let generation_epoch_shared = Arc::new(AtomicU64::new(generation_epoch));
+    let (generation_tx, generation_rx) = mpsc::channel::<ChunkGenerationTask>();
+    let (completed_tx, completed_rx) = mpsc::channel::<GeneratedChunk>();
+    let worker_epoch = Arc::clone(&generation_epoch_shared);
+    std::thread::Builder::new()
+        .name("chunk-generation".to_owned())
+        .spawn(move || {
+            while let Ok(task) = generation_rx.recv() {
+                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let data = generate_chunk(task.x, task.y, &task.settings, &task.water_settings);
+                if task.epoch != worker_epoch.load(Ordering::Relaxed) {
+                    continue;
+                }
+                if completed_tx.send(GeneratedChunk {
+                    x: task.x,
+                    y: task.y,
+                    epoch: task.epoch,
+                    data,
+                }).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("Nao foi possivel iniciar a thread de geracao de chunks");
     let mut settings=load_generation_settings();
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -1034,7 +1121,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -1140,9 +1227,12 @@ async fn main() {
                                 match save_settings(&updated, &camera_settings) {
                                     Ok(()) => {
                                         settings = updated;
+                                        generation_epoch = generation_epoch.wrapping_add(1);
+                                        generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                        in_progress_chunks.clear();
                                         chunks.clear();
                                         pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                         menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
                                     }
                                     Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
@@ -1199,9 +1289,15 @@ async fn main() {
                                 draft_fields[16] = settings.medium_weight.to_string();
                                 draft_fields[17] = settings.detail_weight.to_string();
                                 draft_fields[18] = settings.cellular_neighbors.to_string();
+                                generation_epoch = generation_epoch.wrapping_add(1);
+                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                in_progress_chunks.clear();
+                                generation_epoch = generation_epoch.wrapping_add(1);
+                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
+                                in_progress_chunks.clear();
                                 chunks.clear();
                                 pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &settings, &water_settings);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
                             Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
