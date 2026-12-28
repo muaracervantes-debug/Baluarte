@@ -726,7 +726,13 @@ fn build_water_mesh(water_cells: &[(i32, i32)]) -> CpuMesh {
     mesh
 }
 
-fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_settings:&WaterSettings)->ChunkData{
+fn generate_chunk(
+    chunk_x: i32,
+    chunk_y: i32,
+    settings: &GenerationSettings,
+    water_settings: &WaterSettings,
+    base_cell_cache: &mut HashMap<(i32, i32), bool>,
+) -> ChunkData {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
     let mut rocks = Vec::new();
@@ -740,7 +746,10 @@ fn generate_chunk(chunk_x:i32,chunk_y:i32,settings:&GenerationSettings,water_set
         for mx in 0..BASE_WIDTH {
             let gx = chunk_x * CHUNK_CELLS + mx as i32 - 2;
             let gy = chunk_y * CHUNK_CELLS + my as i32 - 2;
-            base_mask[my * BASE_WIDTH + mx] = base_rock_cell(gx, gy, settings);
+            let is_rock = *base_cell_cache
+                .entry((gx, gy))
+                .or_insert_with(|| base_rock_cell(gx, gy, settings));
+            base_mask[my * BASE_WIDTH + mx] = is_rock;
         }
     }
 
@@ -1055,11 +1064,28 @@ async fn main() {
     std::thread::Builder::new()
         .name("chunk-generation".to_owned())
         .spawn(move || {
+            let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
+            let mut cache_epoch = 0_u64;
             while let Ok(task) = generation_rx.recv() {
                 if task.epoch != worker_epoch.load(Ordering::Relaxed) {
                     continue;
                 }
-                let data = generate_chunk(task.x, task.y, &task.settings, &task.water_settings);
+                if task.epoch != cache_epoch {
+                    base_cell_cache.clear();
+                    cache_epoch = task.epoch;
+                }
+                let data = generate_chunk(
+                    task.x,
+                    task.y,
+                    &task.settings,
+                    &task.water_settings,
+                    &mut base_cell_cache,
+                );
+                // Limita o cache para que viagens longas pelo mundo não
+                // façam a memória crescer indefinidamente.
+                if base_cell_cache.len() > 131_072 {
+                    base_cell_cache.clear();
+                }
                 if task.epoch != worker_epoch.load(Ordering::Relaxed) {
                     continue;
                 }
