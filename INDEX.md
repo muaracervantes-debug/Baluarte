@@ -14,7 +14,7 @@ Baluarte/
 │   └── generation/
 │       ├── mod.rs           # Ponto de entrada da geração procedural:
 │       │                    # módulos e sementes independentes por sistema
-│       ├── rocks.rs         # Configurações e combinação das formações
+│       ├── rocks.rs         # Configurações e geração das formações
 │       │                    # rochosas por bioma
 │       ├── stones.rs        # Seleção determinística de pedras isoladas
 │       ├── trees.rs         # Geração de candidatos a árvores
@@ -30,7 +30,7 @@ Baluarte/
 | Área | Arquivo atual | Responsabilidade |
 |---|---|---|
 | Distribuição dos biomas | `src/biomes.rs` | Calcula os pesos dos cinco biomas em coordenadas globais. |
-| Configurações das formações rochosas | `src/generation/rocks.rs` | Define os dados das formações por bioma e combina seus valores conforme os pesos locais. |
+| Formações rochosas e montanhas | `src/generation/rocks.rs` | Define e combina parâmetros por bioma, calcula o campo-base, a máscara com cache, o autômato celular e o preenchimento de cavidades. |
 | Pedras isoladas | `src/generation/stones.rs` | Seleciona candidatos e prioridades determinísticas para pedras isoladas usando a densidade do bioma. |
 | Árvores | `src/generation/trees.rs` | Gera candidatos determinísticos sem consultar rochas ou água; a composição do chunk resolve colisões depois. |
 | Configurações de água | `src/generation/water.rs` | Define `WaterSettings`, valores padrão, mapeamento das seções por bioma e conversão dos parâmetros. |
