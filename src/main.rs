@@ -822,7 +822,7 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[B
     let formation = blend_biome_formations(sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID), formations);
     let required_neighbors = settings.cellular_neighbors + formation.small_group_frequency * 2.0;
     (neighbors as f32) >= required_neighbors ||
-        ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings))
+        ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings, formations))
 }
 
 
@@ -1955,7 +1955,6 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
 
         let biome_names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
         let visible_count = if *biome_tab == 0 { 2 } else { 11 };
-        let biome_names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
                 if row == 0 {
@@ -2433,7 +2432,11 @@ async fn main() {
                                     detail: draft_fields[base + 5].parse().ok()?,
                                     large_group_frequency: draft_fields[base + 6].parse().ok()?,
                                     medium_group_frequency: draft_fields[base + 7].parse().ok()?,
-                                    fill_mountain_holes: draft_fields[base + 8].parse::<f32>().ok()? >= 0.5,
+                                    fill_mountain_holes: {
+                                        let value = draft_fields[base + 8].parse::<f32>().ok()?;
+                                        if value != 0.0 && value != 1.0 { return None; }
+                                        value >= 0.5
+                                    },
                                 };
                                 stone_densities[i] = draft_fields[base + 9].parse::<f32>().ok()? / 100.0;
                                 tree_densities[i] = draft_fields[base + 10].parse::<f32>().ok()? / 100.0;
