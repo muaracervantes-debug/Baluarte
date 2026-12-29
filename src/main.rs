@@ -2323,35 +2323,38 @@ async fn main() {
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
                     } else if selected_page == 4 {
                         let size = draft_fields[27].parse::<f32>().ok();
-                        let density_percent = draft_fields[28].parse::<f32>().ok();
-                        let tree_percent = draft_fields[29].parse::<f32>().ok();
-                        let parsed_rock: Option<([f32; 5], [f32; 5])> = (|| {
-                            let mut sizes = [0.0; 5];
-                            let mut frequencies = [0.0; 5];
+                        let parsed: Option<([f32; 5], [f32; 5], [f32; 5], [f32; 5])> = (|| {
+                            let mut rock_sizes = [0.0; 5];
+                            let mut rock_frequencies = [0.0; 5];
+                            let mut stone_densities = [0.0; 5];
+                            let mut tree_densities = [0.0; 5];
                             for i in 0..5 {
-                                sizes[i] = draft_fields[30 + i * 2].parse().ok()?;
-                                frequencies[i] = draft_fields[31 + i * 2].parse().ok()?;
+                                let base = 30 + i * 4;
+                                rock_sizes[i] = draft_fields[base].parse().ok()?;
+                                rock_frequencies[i] = draft_fields[base + 1].parse().ok()?;
+                                stone_densities[i] = draft_fields[base + 2].parse::<f32>().ok()? / 100.0;
+                                tree_densities[i] = draft_fields[base + 3].parse::<f32>().ok()? / 100.0;
                             }
-                            Some((sizes, frequencies))
+                            Some((rock_sizes, rock_frequencies, stone_densities, tree_densities))
                         })();
-                        if let (Some(size), Some(density_percent), Some(tree_percent), Some((rock_sizes, rock_frequencies))) = (size, density_percent, tree_percent, parsed_rock) {
-                            let rock_valid = rock_sizes.iter().all(|v| v.is_finite() && (0.1..=5.0).contains(v))
-                                && rock_frequencies.iter().all(|v| v.is_finite() && (0.0..=3.0).contains(v));
-                            if size.is_finite() && size > 0.0 && density_percent.is_finite()
-                                && (0.0..=100.0).contains(&density_percent)
-                                && tree_percent.is_finite() && (0.0..=100.0).contains(&tree_percent) && rock_valid {
-                                let density = density_percent / 100.0;
-                                let new_tree_density = tree_percent / 100.0;
-                                match save_biome_size(size).and_then(|_| save_scattered_stone_density(density))
-                                    .and_then(|_| save_tree_density(new_tree_density))
-                                    .and_then(|_| save_biome_rock_settings(&rock_sizes, &rock_frequencies)) {
+                        if let (Some(size), Some((rock_sizes, rock_frequencies, stone_densities, tree_densities))) = (size, parsed) {
+                            let valid = size.is_finite() && size > 0.0
+                                && rock_sizes.iter().all(|v| v.is_finite() && (0.1..=5.0).contains(v))
+                                && rock_frequencies.iter().all(|v| v.is_finite() && (0.0..=3.0).contains(v))
+                                && stone_densities.iter().chain(tree_densities.iter()).all(|v| v.is_finite() && (0.0..=1.0).contains(v));
+                            if valid {
+                                match save_biome_size(size)
+                                    .and_then(|_| save_biome_rock_settings(&rock_sizes, &rock_frequencies))
+                                    .and_then(|_| save_biome_natural_densities(&stone_densities, &tree_densities)) {
                                     Ok(()) => {
-                                        biome_size = size; stone_density = density; trees_density = new_tree_density;
-                                        set_biome_size(biome_size); set_scattered_stone_density(stone_density); set_tree_density(trees_density);
+                                        biome_size = size;
+                                        set_biome_size(biome_size);
                                         for i in 0..5 {
                                             let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
                                             set_biome_rock_size(biome, rock_sizes[i]);
                                             set_biome_rock_frequency(biome, rock_frequencies[i]);
+                                            set_biome_stone_density(biome, stone_densities[i]);
+                                            set_biome_tree_density(biome, tree_densities[i]);
                                         }
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
@@ -2361,8 +2364,12 @@ async fn main() {
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
                                 }
-                            } else { menu_status = "Valores invalidos: tamanho dos biomas positivo, pedras/arvores 0-100, tamanho das montanhas 0.1-5 e frequencia 0-3.".to_owned(); }
-                        } else { menu_status = "Preencha todos os campos dos biomas com numeros validos.".to_owned(); }
+                            } else {
+                                menu_status = "Valores invalidos: tamanho dos biomas positivo; montanhas 0.1-5; frequencia 0-3; pedras e arvores 0-100%.".to_owned();
+                            }
+                        } else {
+                            menu_status = "Preencha todos os campos dos biomas com numeros validos.".to_owned();
+                        }
                     } else if selected_page==2 {
                         let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
                         if let Some(v)=parsed {
@@ -2433,26 +2440,29 @@ async fn main() {
                         }
                     } else if selected_page == 4 {
                         let default_size = 2.0;
-                        let default_density = 0.08;
-                        let default_tree_density = 0.08;
                         let default_rock_sizes = [1.0; 5];
                         let default_rock_frequencies = [1.0; 5];
-                        match save_biome_size(default_size).and_then(|_| save_scattered_stone_density(default_density)).and_then(|_| save_tree_density(default_tree_density)).and_then(|_| save_biome_rock_settings(&default_rock_sizes, &default_rock_frequencies)) {
+                        let default_stone_densities = [0.0, 0.0, 0.0, 0.08, 0.0];
+                        let default_tree_densities = [0.08; 5];
+                        match save_biome_size(default_size)
+                            .and_then(|_| save_biome_rock_settings(&default_rock_sizes, &default_rock_frequencies))
+                            .and_then(|_| save_biome_natural_densities(&default_stone_densities, &default_tree_densities)) {
                             Ok(()) => {
                                 biome_size = default_size;
-                                stone_density = default_density;
-                                trees_density = default_tree_density;
                                 draft_fields[27] = biome_size.to_string();
-                                draft_fields[28] = (stone_density * 100.0).to_string();
-                                draft_fields[29] = (trees_density * 100.0).to_string();
                                 set_biome_size(biome_size);
-                                set_scattered_stone_density(stone_density);
-                                set_tree_density(trees_density);
-                                for biome in [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp] {
+                                for i in 0..5 {
+                                    let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
                                     set_biome_rock_size(biome, 1.0);
                                     set_biome_rock_frequency(biome, 1.0);
+                                    set_biome_stone_density(biome, default_stone_densities[i]);
+                                    set_biome_tree_density(biome, default_tree_densities[i]);
+                                    let base = 30 + i * 4;
+                                    draft_fields[base] = "1".to_owned();
+                                    draft_fields[base + 1] = "1".to_owned();
+                                    draft_fields[base + 2] = (default_stone_densities[i] * 100.0).to_string();
+                                    draft_fields[base + 3] = (default_tree_densities[i] * 100.0).to_string();
                                 }
-                                for i in 0..5 { draft_fields[30 + i * 2] = "1".to_owned(); draft_fields[31 + i * 2] = "1".to_owned(); }
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
