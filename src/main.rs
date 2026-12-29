@@ -912,6 +912,7 @@ fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->Wat
  fallback
 }
 fn load_water_settings()->WaterSettings { load_water_settings_from_section("water", WaterSettings::default()) }
+fn save_water_settings_section(section:&str,v:&WaterSettings)->std::io::Result<()> { write_settings_section(section,&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
 #[derive(Clone, Copy)]
 struct RiverRoute {
     start: Vec2,
