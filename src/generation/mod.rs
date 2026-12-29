@@ -7,6 +7,8 @@ pub mod rocks;
 pub mod stones;
 pub mod trees;
 pub mod water;
+pub mod lakes;
+pub mod rivers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
