@@ -2505,23 +2505,21 @@ async fn main() {
             }
         }
 
-        // Grade em coordenadas do mundo: usa o mesmo passo da geração e
-        // acompanha naturalmente o zoom e o movimento da câmera.
+        // Grade 15x15 em coordenadas do mundo, alinhada às células de geração.
+        // O centro acompanha a câmera; o tamanho visual muda com o zoom.
         if show_performance && debug_options[8] {
             let line_color = Color::from_rgba(0, 0, 0, 150);
-            let min_x = (view_left / ROCK_GRID).floor() * ROCK_GRID;
-            let max_x = (view_right / ROCK_GRID).ceil() * ROCK_GRID;
-            let min_y = (view_top / ROCK_GRID).floor() * ROCK_GRID;
-            let max_y = (view_bottom / ROCK_GRID).ceil() * ROCK_GRID;
-            let mut x = min_x;
-            while x <= max_x {
+            let center_cell_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID;
+            let center_cell_y = (camera_center.y / ROCK_GRID).floor() * ROCK_GRID;
+            let min_x = center_cell_x - ROCK_GRID * 7.0;
+            let max_x = min_x + ROCK_GRID * 15.0;
+            let min_y = center_cell_y - ROCK_GRID * 7.0;
+            let max_y = min_y + ROCK_GRID * 15.0;
+            for i in 0..=15 {
+                let x = min_x + i as f32 * ROCK_GRID;
+                let y = min_y + i as f32 * ROCK_GRID;
                 draw_line_3d(vec3(x, 0.5, min_y), vec3(x, 0.5, max_y), line_color);
-                x += ROCK_GRID;
-            }
-            let mut y = min_y;
-            while y <= max_y {
                 draw_line_3d(vec3(min_x, 0.5, y), vec3(max_x, 0.5, y), line_color);
-                y += ROCK_GRID;
             }
         }
 
