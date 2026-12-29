@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, set_biome_size, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -747,17 +747,17 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let x = gx as f32;
     let y = gy as f32;
 
+    // Os parâmetros de formação são interpolados pelos pesos dos biomas,
+    // preservando transições contínuas entre regiões.
+    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
+    let formation = blend_biome_formations(biome, formations);
+
     // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
     let warp_amount = settings.warp_amount * formation.irregularity;
     let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
     let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
     let wx = x + warp_x;
     let wy = y + warp_y;
-
-    // Os parâmetros de formação são interpolados pelos pesos dos biomas,
-    // preservando transições contínuas entre regiões.
-    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
-    let formation = blend_biome_formations(biome, formations);
 
     // O tamanho controla diretamente a escala espacial das massas. O limite
     // anterior de 0.09 saturava valores baixos (como 0.1), impedindo que as
@@ -1953,7 +1953,6 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
             }
         }
 
-        let biome_names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
         let visible_count = if *biome_tab == 0 { 2 } else { 11 };
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
@@ -1982,7 +1981,6 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
                     "Quantidade de pedras isoladas neste bioma (0 a 100%).",
                     "Quantidade de árvores neste bioma (0 a 100%)."];
                 let index = if row == 9 { base + 9 } else if row == 10 { base + 10 } else { base + row };
-                let _biome_name = biome_names[biome_index];
                 (index, labels[row], descriptions[row])
             };
             let y = list_top + row as f32 * row_height - *scroll;
