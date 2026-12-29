@@ -828,6 +828,33 @@ fn lattice_random(x: i32, y: i32) -> f32 {
     random01(seed)
 }
 
+// Aproxima o quantil da distribuição normal padrão (algoritmo de Acklam).
+// Converte percentuais em limiares compatíveis com value_noise, cuja
+// distribuição se concentra em torno de 0.5 em vez de ser uniforme.
+fn normal_quantile(p: f32) -> f32 {
+    let p = p.clamp(0.001, 0.999);
+    let a = [-39.696830f32, 220.9461, -275.9285, 138.35775, -30.664799, 2.5066283];
+    let b = [-54.476097f32, 161.58583, -155.69897, 66.80131, -13.280682];
+    let c = [-0.007784894f32, -0.32239646, -2.4007583, -2.5497324, 4.3746643, 2.938164];
+    let d = [0.007784696f32, 0.32246712, 2.4451342, 3.7544086];
+    let low = 0.02425f32;
+    let high = 1.0 - low;
+    if p < low {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5])
+            / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    } else if p > high {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5])
+            / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0)
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q
+            / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0)
+    }
+}
+
 // Ruído contínuo interpolado entre pontos aleatórios da grade.
 fn value_noise(x: f32, y: f32) -> f32 {
     let x0 = x.floor() as i32;
@@ -853,9 +880,9 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
     let formation = blend_biome_formations(biome, formations);
 
-    let large_weight = if formation.large_mountain_size > 0.0 { formation.large_group_frequency } else { 0.0 };
-    let medium_weight = if formation.medium_mountain_size > 0.0 { formation.medium_group_frequency } else { 0.0 };
-    let small_weight = if formation.small_mountain_size > 0.0 { formation.small_group_frequency } else { 0.0 };
+    let large_weight = if formation.large_mountain_size > 0.0 { formation.large_group_frequency.max(0.0) } else { 0.0 };
+    let medium_weight = if formation.medium_mountain_size > 0.0 { formation.medium_group_frequency.max(0.0) } else { 0.0 };
+    let small_weight = if formation.small_mountain_size > 0.0 { formation.small_group_frequency.max(0.0) } else { 0.0 };
     let total_frequency = large_weight + medium_weight + small_weight;
 
     if formation.mountain_occupancy <= 0.0 || total_frequency <= 0.0 { return false; }
@@ -867,10 +894,8 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let wx = x + warp_x;
     let wy = y + warp_y;
 
-    // O tamanho representa diretamente a dimensão aproximada do grupo em
-    // células da grade. A escala do ruído é seu inverso: valores maiores
-    // produzem grupos maiores. Não aplicar um piso de escala, pois ele fazia
-    // vários tamanhos diferentes caírem no mesmo limite e gerava massas enormes.
+    // Cada tipo possui seu próprio campo espacial: o tamanho controla
+    // exclusivamente a escala da formação correspondente.
     let large_scale = 1.0 / formation.large_mountain_size.max(0.001);
     let medium_scale = 1.0 / formation.medium_mountain_size.max(0.001);
     let small_scale = 1.0 / formation.small_mountain_size.max(0.001);
@@ -878,28 +903,33 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
 
-    // Combina os três campos continuamente, em vez de escolher uma
-    // categoria célula a célula. A seleção abrupta fazia cada tipo produzir
-    // máscaras incompatíveis e criava pequenos vazios dentro das montanhas.
-    let selected_field = (
-        large_field * large_weight
-        + medium_field * medium_weight
-        + small_field * small_weight
-    ) / total_frequency;
+    // Classifica por frequência acumulada. A escala local mistura categorias
+    // pelo mapa sem criar grandes regiões exclusivas. Quantis compensam a
+    // distribuição concentrada de value_noise, evitando distorcer percentuais.
+    let category_noise = value_noise(wx * 0.65 + 137.4, wy * 0.65 - 83.2);
+    let large_cutoff = 0.5 + 0.15 * normal_quantile(large_weight / total_frequency);
+    let medium_cutoff = 0.5 + 0.15 * normal_quantile((large_weight + medium_weight) / total_frequency);
+    let selected_field = if category_noise < large_cutoff {
+        large_field
+    } else if category_noise < medium_cutoff {
+        medium_field
+    } else {
+        small_field
+    };
 
-    // Detalhamento atua somente como uma perturbação discreta no contorno.
-    // Não muda a escala nem a composição interna das formações.
+    // O detalhamento afeta apenas levemente o contorno, sem mudar a escala.
     let detail_noise = value_noise(wx * 0.65 - 7.3, wy * 0.65 + 51.9);
     let detail_strength = (formation.detail / 2.0).clamp(0.0, 1.0) * 0.015;
     let selected_field = selected_field + (detail_noise - 0.5) * detail_strength;
 
-    // A concentração regional continua controlando somente a distribuição
-    // da ocupação, sem decidir qual tamanho de montanha aparece.
+    // Converte ocupação em limiar aproximado da distribuição real do ruído.
+    // 1 - ocupação assumia ruído uniforme e reduzia demais a cobertura.
     let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
     let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
-    let target_occupancy = formation.mountain_occupancy / 100.0;
+    let target_occupancy = (formation.mountain_occupancy / 100.0).clamp(0.001, 0.999);
     let regional_adjustment = (0.5 - concentration) * formation.regional_concentration * 0.15;
-    let threshold = (1.0 - target_occupancy + regional_adjustment).clamp(0.0, 1.0);
+    let threshold = (0.5 + 0.15 * normal_quantile(1.0 - target_occupancy) + regional_adjustment)
+        .clamp(0.0, 1.0);
     selected_field >= threshold
 }
 
@@ -1498,7 +1528,8 @@ fn generate_chunk(
                     }
                 }
             }
-            let required = settings.cellular_neighbors.clamp(3.5, 8.5);
+            // Filtro menos agressivo preserva categorias menos frequentes.
+            let required = (settings.cellular_neighbors - 1.5).clamp(2.5, 7.0);
             let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
             let connected = (neighbors as f32) >= required
                 || ((neighbors as f32) >= required - 1.0 && original);
