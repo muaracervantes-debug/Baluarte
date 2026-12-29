@@ -33,7 +33,7 @@ Baluarte/
 | Área | Arquivo atual | Responsabilidade |
 |---|---|---|
 | Distribuição dos biomas | `src/biomes.rs` | Calcula os pesos dos cinco biomas em coordenadas globais. |
-| Formações rochosas e montanhas | `src/generation/rocks.rs` | Define e combina parâmetros por bioma, calcula o campo-base, a máscara com cache, o autômato celular e o preenchimento de cavidades. |
+| Formações rochosas e montanhas | `src/generation/rocks.rs` | Gera formações individuais com categorias independentes, dimensões em células, probabilidade direta, contornos e preenchimento local. |
 | Pedras isoladas | `src/generation/stones.rs` | Seleciona candidatos e prioridades determinísticas para pedras isoladas usando a densidade do bioma. |
 | Árvores | `src/generation/trees.rs` | Gera candidatos determinísticos sem consultar rochas ou água; a composição do chunk resolve colisões depois. |
 | Configurações de água | `src/generation/water.rs` | Define `WaterSettings`, valores padrão, mapeamento das seções por bioma e conversão dos parâmetros. |
@@ -74,6 +74,8 @@ Os itens acima descrevem o destino da refatoração, não significam que todos o
 - Outros valores: sem máximos arbitrários, respeitando restrições matemáticas e de desempenho explícitas.
 - Nenhum multiplicador exclusivo de bioma ou categoria; pequena, média e grande serão identificadores, não escalas implícitas.
 - Árvores e pedras isoladas já usam diretamente a probabilidade do bioma dominante da posição, sem multiplicadores ou mistura com biomas vizinhos. A composição ainda resolve colisões e espaçamento.
-- Água revisada: chances de 0 a 100%, dimensões em células, sem multiplicadores por bioma. Montanhas ainda pendentes.
+- Água revisada: chances de 0 a 100%, dimensões em células, sem multiplicadores por bioma. Montanhas revisadas: três categorias com a mesma fórmula e parâmetros independentes.
 
 A aba Geral de água serve como padrão para biomas sem configuração própria. Arquivos antigos de 6/8 campos são convertidos aproximadamente para o formato de 9 campos. Cruzamentos entre rios são filtrados por prioridade determinística, com junções próximas às extremidades permitidas pela regra geométrica anterior. A geração de lagos permanece independente. O custo estimado de busca é validado antes de aceitar configurações.
+
+Montanhas: tamanho é diâmetro-base em células; distância é espaçamento regional; irregularidade, concentração e detalhamento são amplitudes em células. Categorias têm sementes distintas, não escalas implícitas. A migração de 45 campos antigos para 105 novos é aproximada; as escalas antigas não representavam dimensões reais. A antiga função de campo-base foi substituída por candidatos regionais, mantendo a interface de máscara com halo. A geração pode mudar visualmente e ainda requer teste de desempenho.
