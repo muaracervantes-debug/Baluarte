@@ -285,7 +285,7 @@ fn load_generation_settings() -> GenerationSettings {
 
 fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std::io::Result<()> {
     std::fs::write("generation_settings.cfg", format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         settings.broad, settings.detail, settings.island_threshold, settings.rock_height,
         camera.move_speed, camera.min_zoom, camera.max_zoom, camera.zoom_step,
         settings.mountain_size, settings.mountain_spacing, settings.small_group_frequency,
