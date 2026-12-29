@@ -704,12 +704,6 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     // Os biomas controlam a quantidade de formações pelo limiar abaixo,
     // mas não ampliam nem reduzem o tamanho físico das massas.
     let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
-    let mountain_influence = biome.get(Biome::Mountainous);
-    let plains_influence = biome.get(Biome::Plains);
-    let woodland_influence = biome.get(Biome::Woodland);
-    let stonefield_influence = biome.get(Biome::Stonefield);
-    let swamp_influence = biome.get(Biome::Swamp);
-
     let rock_size = biome_rock_size(Biome::Plains) * plains_influence
         + biome_rock_size(Biome::Mountainous) * mountain_influence
         + biome_rock_size(Biome::Woodland) * woodland_influence
@@ -750,19 +744,9 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         settings.island_threshold + (0.5 - concentration) * settings.regional_concentration
     ).clamp(0.48, 0.88);
 
-    // A densidade varia de forma mais perceptível conforme os pesos:
-    // montanhoso recebe muitas formações; planícies, bosque e pântano,
-    // poucas; campo de pedra recebe uma quantidade intermediária.
-    let biome_threshold_adjustment =
-        -0.24 * mountain_influence
-        + 0.19 * plains_influence
-        + 0.11 * woodland_influence
-        + 0.15 * swamp_influence
-        - 0.10 * stonefield_influence;
-    // Frequência 1.0 preserva o padrão; valores maiores geram mais formações.
+    // A frequência por bioma é um multiplicador explícito, sem bônus ocultos.
     let frequency_adjustment = (1.0 - rock_frequency) * 0.18;
-    let biome_threshold = (regional_threshold + biome_threshold_adjustment
-        + frequency_adjustment).clamp(0.30, 0.97);
+    let biome_threshold = (regional_threshold + frequency_adjustment).clamp(0.30, 0.97);
 
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
@@ -2117,6 +2101,7 @@ async fn main() {
     }
     drop(completed_tx);
     let mut settings=load_generation_settings();
+    let mut biome_formations = load_biome_formation_settings(&settings);
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
     let mut biome_size = load_biome_size();
@@ -2201,7 +2186,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -2415,7 +2400,7 @@ async fn main() {
                                     generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                     in_progress_chunks.clear();
                                     chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
+                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
                                     menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();
                                 },Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
