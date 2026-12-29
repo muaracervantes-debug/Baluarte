@@ -876,24 +876,19 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
 
-    // A escolha do tipo usa um campo próprio, em escala curta. Assim os
-    // tipos se alternam em agrupamentos locais, sem herdar as enormes regiões
-    // criadas pelo campo de concentração regional.
-    let category_noise = value_noise(wx * 0.30 + 137.4, wy * 0.30 - 83.2);
-    let category = category_noise * total_frequency;
-    let selected_field = if category < large_weight {
-        large_field
-    } else if category < large_weight + medium_weight {
-        medium_field
-    } else {
-        small_field
-    };
+    // Combina os três campos continuamente, em vez de escolher uma
+    // categoria célula a célula. A seleção abrupta fazia cada tipo produzir
+    // máscaras incompatíveis e criava pequenos vazios dentro das montanhas.
+    let selected_field = (
+        large_field * large_weight
+        + medium_field * medium_weight
+        + small_field * small_weight
+    ) / total_frequency;
 
-    // O detalhamento acrescenta apenas uma variação sutil no contorno.
-    // Em 0.01 seu efeito é praticamente nulo; valores maiores refinam a borda
-    // sem introduzir buracos ou dividir o interior das massas rochosas.
+    // Detalhamento atua somente como uma perturbação discreta no contorno.
+    // Não muda a escala nem a composição interna das formações.
     let detail_noise = value_noise(wx * 0.65 - 7.3, wy * 0.65 + 51.9);
-    let detail_strength = (formation.detail / 2.0).clamp(0.0, 1.0) * 0.08;
+    let detail_strength = (formation.detail / 2.0).clamp(0.0, 1.0) * 0.015;
     let selected_field = selected_field + (detail_noise - 0.5) * detail_strength;
 
     // A concentração regional continua controlando somente a distribuição
