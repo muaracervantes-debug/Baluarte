@@ -1698,7 +1698,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
 fn save_biome_natural_densities(stones: &[f32; 5], trees: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in stones.iter().chain(trees.iter()) {
-        contents.push_str(&format!("{value:.4}\\n"));
+        contents.push_str(&format!("{value:.4}\n"));
     }
     std::fs::write("biome_natural_density.cfg", contents)
 }
@@ -1860,7 +1860,7 @@ fn draw_dev_menu(fields: &mut [String; 50], focused: &mut usize, page: &mut usiz
             if clicked && rect.contains(vec2(mx, my)) {
                 *biome_tab = i;
                 *scroll = 0.0;
-                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 2 };
+                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 4 };
             }
         }
 
