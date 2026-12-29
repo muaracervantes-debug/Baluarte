@@ -40,7 +40,7 @@ Baluarte/
 | Sementes dos geradores | `src/generation/mod.rs` | Mantém sementes determinísticas separadas por sistema. |
 | Geração e integração dos chunks | `src/main.rs` | Ainda concentra a orquestração dos geradores, a montagem dos dados dos chunks e a integração com o cache e os workers. |
 | Lagos | `src/generation/lakes.rs` | Gera lagos e testa sua ocupação. |
-| Rios | `src/generation/rivers.rs` | Gera rotas sem consultar lagos. A distância regional ainda é compartilhada nas configurações de água. |
+| Rios | `src/generation/rivers.rs` | Gera rotas sem consultar lagos. Distâncias regionais e dimensões independentes, em células. |
 | Composição dos elementos | `src/generation/composition.rs` | Combina máscaras de montanhas, água, pedras isoladas e candidatos a árvores, preservando as prioridades de ocupação. |
 | Malhas e níveis de detalhe | `src/main.rs` | Construção das malhas e integração com a renderização ainda estão neste arquivo. |
 
@@ -74,4 +74,6 @@ Os itens acima descrevem o destino da refatoração, não significam que todos o
 - Outros valores: sem máximos arbitrários, respeitando restrições matemáticas e de desempenho explícitas.
 - Nenhum multiplicador exclusivo de bioma ou categoria; pequena, média e grande serão identificadores, não escalas implícitas.
 - Árvores e pedras isoladas já usam diretamente a probabilidade do bioma dominante da posição, sem multiplicadores ou mistura com biomas vizinhos. A composição ainda resolve colisões e espaçamento.
-- Os limites e fórmulas anteriores das montanhas e da água ainda serão revisados separadamente.
+- Água revisada: chances de 0 a 100%, dimensões em células, sem multiplicadores por bioma. Montanhas ainda pendentes.
+
+A aba Geral de água serve como padrão para biomas sem configuração própria. Arquivos antigos de 6/8 campos são convertidos aproximadamente para o formato de 9 campos. Rios podem se cruzar; nenhuma rota elimina outra por bioma. O custo estimado de busca é validado antes de aceitar configurações.
