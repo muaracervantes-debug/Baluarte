@@ -1,215 +1,179 @@
-//! Configurações e geração das formações rochosas por bioma.
-
-use crate::{GenerationSettings, ROCK_GRID, CHUNK_CELLS, value_noise};
+//! Formações independentes, com uma única fórmula para todos os biomas e categorias.
+use crate::{GenerationSettings, ROCK_GRID, CHUNK_CELLS, value_noise, random01};
 use crate::biomes::sample_biome_weights;
 use std::collections::HashMap;
+use super::{seed_for, GenerationSystem, probability_accepts};
+
+pub(crate) const CATEGORY_FIELDS: usize = 7;
+pub(crate) const FORMATION_FIELDS: usize = 21;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MountainSettings {
+    pub(crate) size: f32,
+    pub(crate) spacing: f32,
+    pub(crate) chance: f32,
+    pub(crate) irregularity: f32,
+    pub(crate) concentration: f32,
+    pub(crate) detail: f32,
+    pub(crate) fill_holes: bool,
+}
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BiomeFormationSettings {
+    pub(crate) categories: [MountainSettings; 3],
+}
+
+impl MountainSettings {
+    fn values(self) -> [f32; CATEGORY_FIELDS] {
+        [self.size,self.spacing,self.chance,self.irregularity,self.concentration,self.detail,
+         if self.fill_holes {1.0} else {0.0}]
+    }
+    fn reach(self) -> f32 {
+        self.size * 0.5 + self.irregularity + self.detail + self.concentration
+    }
+    fn valid(self) -> bool {
+        if !self.values().iter().all(|v| v.is_finite() && *v >= 0.0)
+            || self.chance > 100.0 || self.spacing < 1.0 { return false; }
+        // Orçamento de busca por categoria e bioma, sem alterar o valor fornecido.
+        let side = (CHUNK_CELLS as f32 / self.spacing).ceil()
+            + 2.0 * (self.reach() / self.spacing).ceil() + 5.0;
+        self.chance == 0.0 || self.size == 0.0 || side * side <= 1024.0
+    }
+}
+impl BiomeFormationSettings {
+    pub(crate) fn values(self) -> [f32; FORMATION_FIELDS] {
+        std::array::from_fn(|i| self.categories[i / CATEGORY_FIELDS].values()[i % CATEGORY_FIELDS])
+    }
+    pub(crate) fn from_values(v: [f32; FORMATION_FIELDS]) -> Option<Self> {
+        let categories = std::array::from_fn(|i| {
+            let b = i * CATEGORY_FIELDS;
+            MountainSettings { size:v[b],spacing:v[b+1],chance:v[b+2],irregularity:v[b+3],
+                concentration:v[b+4],detail:v[b+5],fill_holes:v[b+6] == 1.0 }
+        });
+        if (0..3).any(|i| {let x=v[i*CATEGORY_FIELDS+6]; x != 0.0 && x != 1.0})
+            || !categories.iter().all(|c: &MountainSettings| c.valid()) { return None; }
+        Some(Self {categories})
+    }
+    // Conversão aproximada: o gerador antigo não possuía dimensões por categoria.
+    pub(crate) fn from_legacy(v: [f32; 9]) -> Self {
+        let categories = std::array::from_fn(|i| MountainSettings {
+            size: v[0] * [8.0, 24.0, 56.0][i],
+            spacing: v[1] * 128.0,
+            chance: [v[2]*100.0,v[7]*100.0/3.0,v[6]*100.0/3.0][i],
+            irregularity: v[3], concentration: v[4]*8.0, detail:v[5],
+            fill_holes: v[8] == 1.0,
+        });
+        Self {categories}
+    }
+}
 
 #[derive(Clone, Copy)]
-pub(crate) struct BiomeFormationSettings {
-    pub(crate) mountain_size: f32,
-    pub(crate) mountain_spacing: f32,
-    pub(crate) small_group_frequency: f32,
-    pub(crate) irregularity: f32,
-    pub(crate) regional_concentration: f32,
-    pub(crate) detail: f32,
-    pub(crate) large_group_frequency: f32,
-    pub(crate) medium_group_frequency: f32,
-    pub(crate) fill_mountain_holes: bool,
+struct Mountain {
+    x: f32, y: f32, seed: u32, config: MountainSettings,
 }
 
-
-pub(crate) fn blend_biome_formations(
-    weights: crate::biomes::BiomeWeights,
-    formations: &[BiomeFormationSettings; 5],
-) -> BiomeFormationSettings {
-    let w = weights.as_array();
-    let blend = |field: fn(&BiomeFormationSettings) -> f32| {
-        formations.iter().zip(w.iter()).map(|(settings, weight)| field(settings) * weight).sum()
-    };
-    let fill_weight: f32 = formations.iter().zip(w.iter())
-        .filter(|(settings, _)| settings.fill_mountain_holes)
-        .map(|(_, weight)| *weight).sum();
-    BiomeFormationSettings {
-        mountain_size: blend(|v| v.mountain_size),
-        mountain_spacing: blend(|v| v.mountain_spacing),
-        small_group_frequency: blend(|v| v.small_group_frequency),
-        irregularity: blend(|v| v.irregularity),
-        regional_concentration: blend(|v| v.regional_concentration),
-        detail: blend(|v| v.detail),
-        large_group_frequency: blend(|v| v.large_group_frequency),
-        medium_group_frequency: blend(|v| v.medium_group_frequency),
-        fill_mountain_holes: fill_weight >= 0.5,
-    }
+fn candidate(rx:i32,ry:i32,biome:usize,category:usize,c:MountainSettings) -> Option<Mountain> {
+    let seed = seed_for(GenerationSystem::Rocks,rx,ry)
+        ^ ((category as u32 + 1).wrapping_mul(0x27D4EB2D))
+        ^ ((biome as u32 + 1).wrapping_mul(0x165667B1));
+    if !probability_accepts(c.chance / 100.0,random01(seed)) { return None; }
+    let x0 = (rx as f32 + random01(seed.wrapping_add(1))) * c.spacing;
+    let y0 = (ry as f32 + random01(seed.wrapping_add(2))) * c.spacing;
+    // Campo regional comum desloca centros, aproximando-os em regiões de concentração.
+    let x = x0 + (value_noise(x0*0.01+13.0,y0*0.01)-0.5)*2.0*c.concentration;
+    let y = y0 + (value_noise(x0*0.01,y0*0.01+71.0)-0.5)*2.0*c.concentration;
+    if sample_biome_weights(x*ROCK_GRID,y*ROCK_GRID).dominant() as usize != biome { return None; }
+    Some(Mountain {x,y,seed,config:c})
 }
 
-
-// Campo-base multiescala: as massas rochosas emergem do terreno,
-// em vez de serem posicionadas como montanhas individuais.
-fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
-    let x = gx as f32;
-    let y = gy as f32;
-
-    // Os parâmetros de formação são interpolados pelos pesos dos biomas,
-    // preservando transições contínuas entre regiões.
-    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
-    let formation = blend_biome_formations(biome, formations);
-
-    // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
-    let warp_amount = settings.warp_amount * formation.irregularity;
-    let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
-    let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
-    let wx = x + warp_x;
-    let wy = y + warp_y;
-
-    // O tamanho controla diretamente a escala espacial das massas. O limite
-    // anterior de 0.09 saturava valores baixos (como 0.1), impedindo que as
-    // montanhas realmente diminuíssem. A faixa maior mantém esse controle útil.
-    let broad_scale = (settings.broad * 0.22 / formation.mountain_size.max(0.1)).clamp(0.003, 0.36);
-    let detail_scale = (formation.detail * 0.65).clamp(0.025, 0.65);
-    let large_scale = broad_scale * (0.5 + formation.large_group_frequency * 0.5);
-    let broad = value_noise(wx * large_scale, wy * large_scale);
-    let medium_scale = broad_scale * 2.8 * (0.5 + formation.medium_group_frequency * 0.5);
-    let medium = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
-    let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
-
-    // Campo independente de concentração regional, em escala bem maior
-    // que as formações. Ele cria zonas abertas e zonas com mais rocha,
-    // sem impor espaçamento regular entre montanhas.
-    let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
-    let concentration = value_noise(
-        x * region_scale + 137.4,
-        y * region_scale - 83.2,
-    );
-
-    // Em regiões pouco concentradas o limiar sobe; em regiões concentradas
-    // ele desce. A variação é limitada para preservar a identidade do ruído
-    // multiescala e seus contornos.
-    let regional_threshold = (
-        settings.island_threshold + (0.5 - concentration) * formation.regional_concentration
-    ).clamp(0.48, 0.88);
-
-    let small_group_adjustment = (0.35 - formation.small_group_frequency) * 0.12;
-    let biome_threshold = (regional_threshold + small_group_adjustment).clamp(0.30, 0.97);
-
-    // A escala ampla define as massas; escalas menores recortam e variam
-    // as bordas sem transformar tudo em pequenos círculos.
-    let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
-    let terrain = broad * (settings.broad_weight / weight_sum)
-        + medium * (settings.medium_weight / weight_sum)
-        + detail * (settings.detail_weight / weight_sum);
-    terrain >= biome_threshold
+fn contains(m:Mountain,gx:i32,gy:i32) -> bool {
+    let dx=gx as f32+0.5-m.x;
+    let dy=gy as f32+0.5-m.y;
+    let c=m.config;
+    let radius=c.size*0.5;
+    let reach=radius+c.irregularity+c.detail;
+    if dx.abs()>reach || dy.abs()>reach {return false;}
+    let d2=dx*dx+dy*dy;
+    if d2>reach*reach {return false;}
+    let core=(radius-c.irregularity-c.detail).max(0.0);
+    if d2<=core*core {return true;}
+    let angle=dy.atan2(dx);
+    let phase=random01(m.seed.wrapping_add(3))*std::f32::consts::TAU;
+    let outline=(angle*3.0+phase).sin()*c.irregularity;
+    let detail=(value_noise(dx*0.35+phase,dy*0.35-phase)-0.5)*2.0*c.detail;
+    let edge=(radius+outline+detail).max(0.0);
+    d2<=edge*edge
 }
-
-// Uma etapa determinística de autômato celular remove pontos isolados,
-// fecha pequenos buracos e dá continuidade às massas rochosas.
-fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
-    const SPAWN_CLEAR_RADIUS: f32 = 8.0;
-    let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
-    let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-    if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS {
-        return false;
-    }
-
-    let mut neighbors = 0;
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            if base_rock_cell(gx + ox, gy + oy, settings, formations) {
-                neighbors += 1;
-            }
-        }
-    }
-
-    // Regra de maioria suaviza o campo em escala de uma célula.
-    // Em empate, preserva o estado original para evitar expansão excessiva.
-    let formation = blend_biome_formations(sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID), formations);
-    let required_neighbors = settings.cellular_neighbors + formation.small_group_frequency * 2.0;
-    (neighbors as f32) >= required_neighbors ||
-        ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings, formations))
-}
-
 
 pub(crate) fn mask_for_chunk(
-    chunk_x: i32,
-    chunk_y: i32,
-    settings: &GenerationSettings,
-    biome_formations: &[BiomeFormationSettings; 5],
-    base_cell_cache: &mut HashMap<(i32, i32), bool>,
+    chunk_x:i32,chunk_y:i32,_settings:&GenerationSettings,
+    formations:&[BiomeFormationSettings;5],
+    _base_cell_cache:&mut HashMap<(i32,i32),bool>,
 ) -> Vec<bool> {
-    const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
-    const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
-    // Calcula o campo-base uma vez por célula, incluindo margem para o
-    // autômato celular e para as faces nas bordas do chunk.
-    let mut base_mask = vec![false; BASE_WIDTH * BASE_WIDTH];
-    for my in 0..BASE_WIDTH {
-        for mx in 0..BASE_WIDTH {
-            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 2;
-            let gy = chunk_y * CHUNK_CELLS + my as i32 - 2;
-            let is_rock = *base_cell_cache
-                .entry((gx, gy))
-                .or_insert_with(|| base_rock_cell(gx, gy, settings, biome_formations));
-            base_mask[my * BASE_WIDTH + mx] = is_rock;
-        }
-    }
-
-    let mut rock_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
-    for my in 0..MASK_WIDTH {
-        for mx in 0..MASK_WIDTH {
-            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
-            let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
-            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
-            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-            if nx * nx + ny * ny < 8.0 * 8.0 { continue; }
-
-            let mut neighbors = 0;
-            for oy in 0..3 {
-                for ox in 0..3 {
-                    if base_mask[(my + oy) * BASE_WIDTH + mx + ox] {
-                        neighbors += 1;
-                    }
+    const W:usize=(CHUNK_CELLS+2) as usize;
+    const H:usize=(CHUNK_CELLS+4) as usize;
+    let ox=chunk_x*CHUNK_CELLS;
+    let oy=chunk_y*CHUNK_CELLS;
+    let mut mask=vec![false;W*W];
+    for (biome,f) in formations.iter().enumerate() {
+        for (category,&c) in f.categories.iter().enumerate() {
+            if c.chance==0.0 || c.size==0.0 {continue;}
+            let margin=c.reach()+2.0;
+            let min_x=((ox as f32-margin)/c.spacing).floor() as i32;
+            let max_x=((ox as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
+            let min_y=((oy as f32-margin)/c.spacing).floor() as i32;
+            let max_y=((oy as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
+            for ry in min_y..=max_y {
+                for rx in min_x..=max_x {
+                    let Some(m)=candidate(rx,ry,biome,category,c) else {continue;};
+                    let reach=c.size*0.5+c.irregularity+c.detail;
+                    if m.x+reach<ox as f32-2.0 || m.x-reach>ox as f32+CHUNK_CELLS as f32+2.0
+                        || m.y+reach<oy as f32-2.0 || m.y-reach>oy as f32+CHUNK_CELLS as f32+2.0 {continue;}
+                    // Preenchimento individual, com halo para manter consistência entre chunks.
+                    let mut local=[false;H*H];
+                    for y in 0..H {for x in 0..H {
+                        local[y*H+x]=contains(m,ox+x as i32-2,oy+y as i32-2);
+                    }}
+                    for y in 0..W {for x in 0..W {
+                        let ix=x+1;let iy=y+1;
+                        let enclosed=c.fill_holes && (iy-1..=iy+1).all(|j|
+                            (ix-1..=ix+1).all(|k| (j==iy && k==ix)||local[j*H+k]));
+                        if local[iy*H+ix] || enclosed {mask[y*W+x]=true;}
+                    }}
                 }
             }
-            let formation = blend_biome_formations(
-                sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
-                biome_formations,
-            );
-            let required = (settings.cellular_neighbors
-                + formation.small_group_frequency * 2.0).clamp(3.5, 8.5);
-            let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
-            let connected = (neighbors as f32) >= required
-                || ((neighbors as f32) >= required - 1.0 && original);
-            rock_mask[my * MASK_WIDTH + mx] = connected;
         }
     }
+    // Mantém a área inicial livre de montanhas.
+    for y in 0..W {for x in 0..W {
+        let gx=ox+x as i32-1;let gy=oy+y as i32-1;
+        let nx=if gx>0 {gx as f32}else if gx < -1 {-(gx+1) as f32}else{0.0};
+        let ny=if gy>0 {gy as f32}else if gy < -1 {-(gy+1) as f32}else{0.0};
+        if nx*nx+ny*ny<64.0 {mask[y*W+x]=false;}
+    }}
+    mask
+}
 
-    // Quando ativado, fecha cavidades de uma célula totalmente cercadas por rocha.
-    // A leitura usa a máscara original para evitar que o preenchimento se propague.
-    {
-        let mut filled_mask = rock_mask.clone();
-        for my in 1..(MASK_WIDTH - 1) {
-            for mx in 1..(MASK_WIDTH - 1) {
-                let index = my * MASK_WIDTH + mx;
-                if rock_mask[index] { continue; }
-                let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
-                let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
-                let fill = blend_biome_formations(
-                    sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
-                    biome_formations,
-                ).fill_mountain_holes;
-                if !fill { continue; }
-                let mut enclosed = true;
-                for oy in -1..=1 {
-                    for ox in -1..=1 {
-                        if ox == 0 && oy == 0 { continue; }
-                        let neighbor = (my as isize + oy) as usize * MASK_WIDTH
-                            + (mx as isize + ox) as usize;
-                        enclosed &= rock_mask[neighbor];
-                    }
-                }
-                if enclosed { filled_mask[index] = true; }
-            }
-        }
-        rock_mask = filled_mask;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config(size:f32)->MountainSettings {
+        MountainSettings{size,spacing:100.0,chance:100.0,irregularity:0.0,concentration:0.0,detail:0.0,fill_holes:true}
     }
-
-    rock_mask
+    #[test]
+    fn size_is_absolute_and_category_independent() {
+        let small=Mountain{x:0.5,y:0.5,seed:1,config:config(10.0)};
+        let large=Mountain{config:config(5.0),..small};
+        assert!(contains(small,4,0));
+        assert!(!contains(large,4,0));
+    }
+    #[test]
+    fn zero_probability_disables_candidate() {
+        let mut c=config(10.0);c.chance=0.0;
+        assert!(candidate(1,2,0,0,c).is_none());
+    }
+    #[test]
+    fn settings_round_trip() {
+        let f=BiomeFormationSettings{categories:[config(10.0),config(7.0),config(5.0)]};
+        assert_eq!(BiomeFormationSettings::from_values(f.values()).unwrap().values(),f.values());
+    }
 }
