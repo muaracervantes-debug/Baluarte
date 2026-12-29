@@ -4,6 +4,7 @@
 //! em um gerador não alteram a sequência aleatória dos demais.
 
 pub mod rocks;
+pub mod stones;
 pub mod water;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
