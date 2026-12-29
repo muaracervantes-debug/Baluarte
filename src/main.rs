@@ -912,7 +912,6 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[B
 
     // Regra de maioria suaviza o campo em escala de uma célula.
     // Em empate, preserva o estado original para evitar expansão excessiva.
-    let formation = blend_biome_formations(sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID), formations);
     let required_neighbors = settings.cellular_neighbors;
     (neighbors as f32) >= required_neighbors ||
         ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings, formations))
@@ -1487,10 +1486,6 @@ fn generate_chunk(
                     }
                 }
             }
-            let formation = blend_biome_formations(
-                sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
-                biome_formations,
-            );
             let required = settings.cellular_neighbors.clamp(3.5, 8.5);
             let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
             let connected = (neighbors as f32) >= required
