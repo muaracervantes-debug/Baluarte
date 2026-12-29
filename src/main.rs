@@ -2369,9 +2369,9 @@ async fn main() {
     draft_fields[16] = settings.medium_weight.to_string();
     draft_fields[17] = settings.detail_weight.to_string();
     draft_fields[18] = settings.cellular_neighbors.to_string();
-    for (i, value) in [water_settings.lake_rarity, water_settings.river_rarity, water_settings.river_width,
-        water_settings.river_length, water_settings.distance, water_settings.river_sinuosity,
-        water_settings.lake_size, water_settings.lake_sinuosity].iter().enumerate() {
+    for (i, value) in [initial_water_settings.lake_rarity, initial_water_settings.river_rarity, initial_water_settings.river_width,
+        initial_water_settings.river_length, initial_water_settings.distance, initial_water_settings.river_sinuosity,
+        initial_water_settings.lake_size, initial_water_settings.lake_sinuosity].iter().enumerate() {
         draft_fields[19 + i] = value.to_string();
     }
     draft_fields[27] = load_biome_size().to_string();
