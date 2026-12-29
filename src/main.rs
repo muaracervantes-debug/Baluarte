@@ -487,7 +487,7 @@ struct ChunkGenerationTask {
     y: i32,
     epoch: u64,
     settings: GenerationSettings,
-    water_settings: WaterSettings,
+    water_settings: [WaterSettings; 5],
     biome_formations: [BiomeFormationSettings; 5],
 }
 
@@ -972,7 +972,7 @@ fn water_region_seed(rx: i32, ry: i32) -> u32 {
 
 // Calcula a influência média dos biomas em vários pontos da região. Isso evita
 // que uma única amostra no centro determine a distribuição de água de toda a área.
-fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_rivers: bool) -> f32 {
+fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_rivers: bool, biome_index: usize) -> f32 {
     let region_size = WATER_REGION_CELLS * settings.distance;
     let origin = vec2(rx as f32 * region_size, ry as f32 * region_size);
     let offsets = [-0.35_f32, 0.0, 0.35];
@@ -981,19 +981,13 @@ fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_r
         for ox in offsets {
             let point = origin + vec2(region_size * (0.5 + ox), region_size * (0.5 + oy));
             let biome = sample_biome_weights(point.x * ROCK_GRID, point.y * ROCK_GRID);
-            total += if for_rivers {
-                0.35 * biome.get(Biome::Plains)
-                    + 0.90 * biome.get(Biome::Mountainous)
-                    + 1.15 * biome.get(Biome::Woodland)
-                    + 0.45 * biome.get(Biome::Stonefield)
-                    + 1.80 * biome.get(Biome::Swamp)
+            let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][biome_index];
+            let preference = if for_rivers {
+                [0.35, 0.90, 1.15, 0.45, 1.80][biome_index]
             } else {
-                0.12 * biome.get(Biome::Plains)
-                    + 0.55 * biome.get(Biome::Mountainous)
-                    + 0.70 * biome.get(Biome::Woodland)
-                    + 0.45 * biome.get(Biome::Stonefield)
-                    + 1.80 * biome.get(Biome::Swamp)
+                [0.12, 0.55, 0.70, 0.45, 1.80][biome_index]
             };
+            total += biome.get(kind) * preference;
         }
     }
     total / 9.0
@@ -1023,13 +1017,13 @@ fn local_water_shape_scale(gx: i32, gy: i32, for_rivers: bool) -> f32 {
 
 // Lagos são elementos independentes: cada região decide deterministicamente
 // se terá um lago, sua posição e suas dimensões.
-fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)>{
-    let seed=water_region_seed(rx,ry); let region_size=WATER_REGION_CELLS*settings.distance;
+fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings,biome_index:usize)->Option<(Vec2,f32,f32,f32)>{
+    let seed=water_region_seed(rx,ry) ^ ((biome_index as u32 + 1).wrapping_mul(0x27D4EB2D)); let region_size=WATER_REGION_CELLS*settings.distance;
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     let margin=region_size*0.14;
     let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
     // A frequência considera nove amostras, cobrindo a região e suas transições.
-    let biome_factor = regional_water_biome_factor(rx, ry, settings, false);
+    let biome_factor = regional_water_biome_factor(rx, ry, settings, false, biome_index);
     let regional_chance = (settings.lake_rarity * biome_factor).clamp(0.0, 1.0);
     if random01(seed)>regional_chance {
         return None;
@@ -1039,7 +1033,7 @@ fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<(Vec2,f32,f32)
     let size_factor = 0.45 + size_roll * size_roll * 2.15;
     let radius_x = (7.0 + random01(seed.wrapping_add(37)) * 15.0) * size_factor * settings.lake_size;
     let radius_y = (6.0 + random01(seed.wrapping_add(53)) * 13.0) * size_factor * settings.lake_size;
-    Some((center, radius_x, radius_y))
+    Some((center, radius_x, radius_y, settings.lake_sinuosity))
 }
 
 fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32, sinuosity: f32) -> bool {
@@ -1082,17 +1076,17 @@ fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
 // Cada região pode gerar uma nascente ou fazer um lago alimentar um rio.
 // O destino procura um lago adiante; quando não encontra, o curso termina
 // em um exutório independente. Tudo depende apenas das coordenadas da região.
-fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
-    let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5); let region_size=WATER_REGION_CELLS*settings.distance;
+fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings,biome_index:usize)->Option<RiverRoute>{
+    let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5) ^ ((biome_index as u32 + 1).wrapping_mul(0x165667B1)); let region_size=WATER_REGION_CELLS*settings.distance;
     let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
     // A média regional evita decisões baseadas somente no centro. A rota
     // continua contínua; sua largura será ajustada suavemente em cada bioma.
-    let biome_factor = regional_water_biome_factor(rx, ry, settings, true);
+    let biome_factor = regional_water_biome_factor(rx, ry, settings, true, biome_index);
     let regional_chance = (settings.river_rarity * biome_factor).clamp(0.0, 1.0);
     if random01(seed)>regional_chance {
         return None;
     }
-    let source_lake=lake_for_region(rx,ry,settings);
+    let source_lake=lake_for_region(rx,ry,settings,biome_index);
     let starts_in_lake = source_lake.is_some() && random01(seed.wrapping_add(3)) > 0.30;
     let start = if starts_in_lake {
         source_lake.unwrap().0
@@ -1112,7 +1106,7 @@ fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings)->Option<RiverRoute>{
     for distance in 1..=4 {
         let target_rx = rx + (direction.x * distance as f32).round() as i32;
         let target_ry = ry + (direction.y * distance as f32).round() as i32;
-        if let Some((center, _, _)) = lake_for_region(target_rx,target_ry,settings) {
+        if let Some((center, _, _, _)) = lake_for_region(target_rx,target_ry,settings,biome_index) {
             if center.distance_squared(start) > 18.0 * 18.0 {
                 end = center;
                 ends_in_lake = true;
@@ -1223,46 +1217,41 @@ fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
 fn water_features_for_chunk(
     chunk_x: i32,
     chunk_y:i32,
-    settings:&WaterSettings,
-)->(Vec<(Vec2,f32,f32)>,Vec<RiverRoute>){
+    settings_by_biome:&[WaterSettings; 5],
+)->(Vec<(Vec2,f32,f32,f32)>,Vec<RiverRoute>){
     let first_gx = chunk_x * CHUNK_CELLS;
     let last_gx = first_gx + CHUNK_CELLS - 1;
     let first_gy = chunk_y * CHUNK_CELLS;
     let last_gy = first_gy + CHUNK_CELLS - 1;
-    let region_cells=WATER_REGION_CELLS*settings.distance;
-    let min_rx=(first_gx as f32/region_cells).floor() as i32; let max_rx=(last_gx as f32/region_cells).floor() as i32;
-    let min_ry=(first_gy as f32/region_cells).floor() as i32; let max_ry=(last_gy as f32/region_cells).floor() as i32;
-
     let mut lakes = Vec::new();
-    for ry in (min_ry - 1)..=(max_ry + 1) {
-        for rx in (min_rx - 1)..=(max_rx + 1) {
-            if let Some(lake) = lake_for_region(rx,ry,settings) {
-                lakes.push(lake);
-            }
-        }
-    }
-
     let mut candidates = Vec::new();
-    // A busca acompanha o comprimento dos rios para incluir cursos que
-    // atravessam o chunk mesmo quando nascem em regioes vizinhas.
-    let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
-    for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
-        for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
-            if let Some(route) = river_for_region(rx, ry, settings) {
-                candidates.push(route);
+
+    // Cada bioma possui sua própria malha regional e, portanto, sua própria
+    // distância entre regiões. A influência do bioma filtra as regiões nas
+    // transições; os deslocamentos de semente mantêm as malhas independentes.
+    for (biome_index, settings) in settings_by_biome.iter().enumerate() {
+        let region_cells=(WATER_REGION_CELLS*settings.distance).max(16.0);
+        let min_rx=(first_gx as f32/region_cells).floor() as i32;
+        let max_rx=(last_gx as f32/region_cells).floor() as i32;
+        let min_ry=(first_gy as f32/region_cells).floor() as i32;
+        let max_ry=(last_gy as f32/region_cells).floor() as i32;
+        for ry in (min_ry - 1)..=(max_ry + 1) {
+            for rx in (min_rx - 1)..=(max_rx + 1) {
+                if let Some(lake) = lake_for_region(rx,ry,settings,biome_index) { lakes.push(lake); }
+            }
+        }
+        let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
+        for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
+            for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
+                if let Some(route) = river_for_region(rx, ry, settings,biome_index) { candidates.push(route); }
             }
         }
     }
 
-    // Prioridade deterministica por semente: quando dois cursos se cruzariam,
-    // preserva-se um deles. Isso evita cruzamentos acidentais sem depender
-    // da ordem em que os chunks sao carregados.
     candidates.sort_by_key(|route| route.seed);
     let mut rivers: Vec<RiverRoute> = Vec::new();
     for candidate in candidates {
-        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) {
-            rivers.push(candidate);
-        }
+        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) { rivers.push(candidate); }
     }
     (lakes, rivers)
 }
@@ -1270,11 +1259,10 @@ fn water_features_for_chunk(
 fn is_water_shape_cell(
     gx: i32,
     gy: i32,
-    lakes: &[(Vec2, f32, f32)],
+    lakes: &[(Vec2, f32, f32, f32)],
     rivers: &[RiverRoute],
-    settings: &WaterSettings,
 ) -> bool {
-    for &(center, radius_x, radius_y) in lakes {
+    for &(center, radius_x, radius_y, lake_sinuosity) in lakes {
         // Evita amostrar o bioma para células muito distantes do lago.
         let dx = (gx as f32 + 0.5 - center.x).abs();
         let dy = (gy as f32 + 0.5 - center.y).abs();
@@ -1282,7 +1270,7 @@ fn is_water_shape_cell(
             continue;
         }
         let lake_scale = local_water_shape_scale(gx, gy, false);
-        if lake_contains(gx, gy, center, radius_x * lake_scale, radius_y * lake_scale, settings.lake_sinuosity) {
+        if lake_contains(gx, gy, center, radius_x * lake_scale, radius_y * lake_scale, lake_sinuosity) {
             return true;
         }
     }
@@ -1457,7 +1445,7 @@ fn generate_chunk(
     chunk_x: i32,
     chunk_y: i32,
     settings: &GenerationSettings,
-    water_settings: &WaterSettings,
+    water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
     base_cell_cache: &mut HashMap<(i32, i32), bool>,
 ) -> ChunkData {
@@ -1560,7 +1548,7 @@ fn generate_chunk(
             let gy = chunk_y * CHUNK_CELLS + ly;
             let mask_index = ((ly + 1) as usize) * MASK_WIDTH + (lx + 1) as usize;
             if !rock_mask[mask_index] {
-                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers, water_settings) {
+                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers) {
                     water_cells.push((gx, gy));
                 } else if stone_candidate_mask[mask_index] {
                     // Só aceita células sem montanhas vizinhas e elimina
@@ -1691,7 +1679,7 @@ fn update_loaded_chunks(
     completed_rx: &mpsc::Receiver<GeneratedChunk>,
     generation_epoch: u64,
     settings: &GenerationSettings,
-    water_settings: &WaterSettings,
+    water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
 ) {
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
@@ -2330,7 +2318,8 @@ async fn main() {
     let mut settings=load_generation_settings();
     let mut biome_formations = load_biome_formation_settings(&settings);
     let mut camera_settings=load_camera_settings();
-    let mut water_settings=load_water_settings();
+    let initial_water_settings=load_water_settings();
+    let mut water_settings=[initial_water_settings; 5];
     let mut biome_size = load_biome_size();
     set_biome_size(biome_size);
     let mut stone_density = load_scattered_stone_density();
@@ -2661,7 +2650,7 @@ async fn main() {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
                                 match save_water_settings(&updated){Ok(())=>{
-                                    water_settings=updated;
+                                    water_settings=[updated; 5];
                                     generation_epoch=generation_epoch.wrapping_add(1);
                                     generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                     in_progress_chunks.clear();
