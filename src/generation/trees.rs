@@ -3,8 +3,8 @@
 //! O módulo não consulta rochas nem água. A resolução de colisões fica na
 //! composição do chunk, depois que cada gerador produz seus candidatos.
 
-use crate::biomes::{biome_tree_density, sample_biome_weights, Biome};
-use super::{seed_for, GenerationSystem};
+use crate::biomes::{biome_tree_density, sample_biome_weights};
+use super::{seed_for, GenerationSystem, probability_accepts};
 
 /// Retorna (coordenada_x, coordenada_y, posição_x, posição_z, escala).
 pub(crate) fn candidates_for_chunk(
@@ -26,24 +26,8 @@ pub(crate) fn candidates_for_chunk(
             let x = (gx as f32 + 0.5) * rock_grid + jitter_x;
             let z = (gy as f32 + 0.5) * rock_grid + jitter_z;
             let biome = sample_biome_weights(x, z);
-            let chance = biome.as_array().iter().enumerate().map(|(index, weight)| {
-                let kind = [
-                    Biome::Plains,
-                    Biome::Mountainous,
-                    Biome::Woodland,
-                    Biome::Stonefield,
-                    Biome::Swamp,
-                ][index];
-                let base_chance = match kind {
-                    Biome::Woodland => 0.28,
-                    Biome::Swamp => 0.20,
-                    Biome::Plains | Biome::Mountainous => 0.001,
-                    Biome::Stonefield => 0.002,
-                };
-                weight * base_chance * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
-            }).sum::<f32>();
-
-            if random01(seed.wrapping_add(2)) >= chance {
+            let chance = biome_tree_density(biome.dominant());
+            if !probability_accepts(chance, random01(seed.wrapping_add(2))) {
                 continue;
             }
             let scale = 0.82 + random01(seed.wrapping_add(3)) * 0.42;
