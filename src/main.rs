@@ -699,9 +699,6 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     let stonefield_influence = biome.get(Biome::Stonefield);
     let swamp_influence = biome.get(Biome::Swamp);
 
-    // Aumenta a frequência do ruído no bioma montanhoso para manter
-    // as formações menores, sem alterar a escala dos demais biomas.
-    let mountain_scale = 1.0 + 0.85 * mountain_influence;
     let rock_size = biome_rock_size(Biome::Plains) * plains_influence
         + biome_rock_size(Biome::Mountainous) * mountain_influence
         + biome_rock_size(Biome::Woodland) * woodland_influence
@@ -712,9 +709,14 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         + biome_rock_frequency(Biome::Woodland) * woodland_influence
         + biome_rock_frequency(Biome::Stonefield) * stonefield_influence
         + biome_rock_frequency(Biome::Swamp) * swamp_influence;
+
+    // O tamanho controla diretamente a escala espacial das massas. O limite
+    // anterior de 0.09 saturava valores baixos (como 0.1), impedindo que as
+    // montanhas realmente diminuíssem. A faixa maior mantém esse controle útil.
     let broad_scale = (settings.broad * 0.22 / settings.mountain_size
-        * mountain_scale / rock_size.max(0.1)).clamp(0.003, 0.09);
-    let detail_scale = (settings.detail * 0.65).clamp(0.025, 0.35);
+        / rock_size.max(0.1)).clamp(0.003, 0.36);
+    let detail_scale = (settings.detail * 0.65 / rock_size.max(0.1))
+        .clamp(0.025, 0.65);
     let broad = value_noise(wx * broad_scale, wy * broad_scale);
     let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
     let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
