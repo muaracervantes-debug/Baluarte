@@ -1,6 +1,7 @@
 use macroquad::prelude::*;
 mod biomes;
 mod generation;
+use generation::water::{water_settings_from_values, water_settings_section, water_values, WaterSettings, WATER_REGION_CELLS};
 use generation::rocks::{blend_biome_formations, BiomeFormationSettings};
 use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -886,10 +887,6 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[B
 }
 
 
-const WATER_REGION_CELLS: f32 = 128.0;
-#[derive(Clone, Copy)]
-struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
-impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
 fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->WaterSettings {
  let Ok(c)=read_settings_section(section) else { return fallback; };
  let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
@@ -915,11 +912,6 @@ fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->Wat
  fallback
 }
 fn load_water_settings()->WaterSettings { load_water_settings_from_section("water", WaterSettings::default()) }
-fn save_water_settings_section(section:&str,v:&WaterSettings)->std::io::Result<()> { write_settings_section(section,&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
-fn water_settings_section(i:usize)->&'static str { ["water_plains","water_mountainous","water_woodland","water_stonefield","water_swamp"][i] }
-fn water_values(v:WaterSettings)->[f32;8] { [v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity] }
-fn water_settings_from_values(v:[f32;8])->WaterSettings { WaterSettings { lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7] } }
-
 #[derive(Clone, Copy)]
 struct RiverRoute {
     start: Vec2,
