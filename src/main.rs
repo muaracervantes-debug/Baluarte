@@ -1282,12 +1282,16 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
     let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
-    let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
+    // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
+    let grouped = *page == 4 && *biome_tab != 0;
+    let separator_height = if grouped { 28.0 } else { 0.0 };
+    let content_height = row_count as f32 * row_height + separator_height * 3.0;
+    let max_scroll = (content_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
         let (_, wheel_y) = mouse_wheel();
         if wheel_y != 0.0 {
-            *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
+            *scroll = (*scroll - wheel_y * row_height * 0.5).clamp(0.0, max_scroll);
         }
     }
 
@@ -1384,8 +1388,16 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
                     else {"Chance por oportunidade (0 a 100%), antes das colisões."};
                 (base+row,labels[row],description)
             };
-            let y = list_top + row as f32 * row_height - *scroll;
-            if y < list_top || y + row_height > list_bottom {continue;}
+            let group = if grouped { row / CATEGORY_FIELDS } else { 0 };
+            let y = list_top + row as f32 * row_height + group as f32 * separator_height - *scroll;
+            if grouped && row > 0 && row % CATEGORY_FIELDS == 0 {
+                let line_y = y - separator_height * 0.5;
+                if line_y >= list_top && line_y <= list_bottom {
+                    draw_line(content_x, line_y, sw - 42.0, line_y, 1.5, Color::from_rgba(100, 112, 130, 255));
+                }
+            }
+            // Exibe o campo sempre que seu conteúdo real couber, não a margem vazia da linha.
+            if y + 2.0 < list_top || y + 46.0 > list_bottom {continue;}
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(label, content_x, y + 19.0, 19.0, WHITE);
             draw_text(description, content_x, y + 43.0, 14.0, GRAY);
