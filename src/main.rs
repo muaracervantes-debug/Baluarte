@@ -1378,26 +1378,6 @@ fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, 
     mesh
 }
 
-// Candidatos determinísticos para pedras cúbicas isoladas no Campo de pedra.
-fn scattered_stone_seed(gx: i32, gy: i32) -> u32 {
-    generation::seed_for(generation::GenerationSystem::ScatteredStones, gx, gy)
-}
-
-fn is_isolated_stone_candidate(gx: i32, gy: i32) -> bool {
-    let biome = sample_biome_weights(
-        (gx as f32 + 0.5) * ROCK_GRID,
-        (gy as f32 + 0.5) * ROCK_GRID,
-    );
-    random01(scattered_stone_seed(gx, gy)) < biome.as_array().iter().enumerate().map(|(i, weight)| {
-        let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
-        weight * biome_stone_density(kind)
-    }).sum::<f32>()
-}
-
-fn scattered_stone_priority(gx: i32, gy: i32) -> f32 {
-    random01(scattered_stone_seed(gx, gy).wrapping_add(23))
-}
-
 fn generate_chunk(
     chunk_x: i32,
     chunk_y: i32,
@@ -1494,7 +1474,7 @@ fn generate_chunk(
             let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
             let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
             stone_candidate_mask[my * MASK_WIDTH + mx] =
-                is_isolated_stone_candidate(gx, gy);
+                generation::stones::is_candidate(gx, gy, ROCK_GRID, random01);
         }
     }
 
@@ -1512,7 +1492,7 @@ fn generate_chunk(
                     // candidatos adjacentes para manter cada cubo isolado.
                     let mut touches_rock = false;
                     let mut beaten_by_neighbor = false;
-                    let own_priority = scattered_stone_priority(gx, gy);
+                    let own_priority = generation::stones::priority(gx, gy, random01);
                     for oy in -1..=1 {
                         for ox in -1..=1 {
                             if ox == 0 && oy == 0 { continue; }
@@ -1525,7 +1505,7 @@ fn generate_chunk(
                             let nx = gx + ox;
                             let ny = gy + oy;
                             if stone_candidate_mask[neighbor_index]
-                                && scattered_stone_priority(nx, ny) < own_priority
+                                && generation::stones::priority(nx, ny, random01) < own_priority
                             {
                                 beaten_by_neighbor = true;
                             }
