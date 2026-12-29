@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "A 2D top-down game built with Rust"
 
+[lib]
+path = "src/biomes.rs"
+
 [dependencies]
 macroquad = "0.4"
 sysinfo = "0.30"
