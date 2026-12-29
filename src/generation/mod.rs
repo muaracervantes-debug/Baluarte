@@ -46,3 +46,20 @@ mod tests {
                    seed_for(GenerationSystem::Trees, 13, -7));
     }
 }
+
+/// Chance em fração interna: 0 nunca aceita, 1 sempre aceita, inclusive nos extremos do sorteio.
+pub(crate) fn probability_accepts(chance: f32, roll: f32) -> bool {
+    chance >= 1.0 || (chance > 0.0 && roll < chance)
+}
+
+#[cfg(test)]
+mod probability_tests {
+    use super::probability_accepts;
+    #[test]
+    fn probability_endpoints_and_threshold() {
+        assert!(!probability_accepts(0.0, 0.0));
+        assert!(probability_accepts(1.0, 1.0));
+        assert!(probability_accepts(0.08, 0.079));
+        assert!(!probability_accepts(0.08, 0.08));
+    }
+}
