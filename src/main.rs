@@ -704,6 +704,11 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
     // Os biomas controlam a quantidade de formações pelo limiar abaixo,
     // mas não ampliam nem reduzem o tamanho físico das massas.
     let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
+    let mountain_influence = biome.get(Biome::Mountainous);
+    let plains_influence = biome.get(Biome::Plains);
+    let woodland_influence = biome.get(Biome::Woodland);
+    let stonefield_influence = biome.get(Biome::Stonefield);
+    let swamp_influence = biome.get(Biome::Swamp);
     let rock_size = biome_rock_size(Biome::Plains) * plains_influence
         + biome_rock_size(Biome::Mountainous) * mountain_influence
         + biome_rock_size(Biome::Woodland) * woodland_influence
@@ -2101,7 +2106,6 @@ async fn main() {
     }
     drop(completed_tx);
     let mut settings=load_generation_settings();
-    let mut biome_formations = load_biome_formation_settings(&settings);
     let mut camera_settings=load_camera_settings();
     let mut water_settings=load_water_settings();
     let mut biome_size = load_biome_size();
@@ -2125,7 +2129,7 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -2186,7 +2190,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -2333,7 +2337,7 @@ async fn main() {
                                         in_progress_chunks.clear();
                                         chunks.clear();
                                         pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                         menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
                                     }
                                     Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
@@ -2378,7 +2382,7 @@ async fn main() {
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                         in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
@@ -2400,7 +2404,7 @@ async fn main() {
                                     generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                     in_progress_chunks.clear();
                                     chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
                                     menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();
                                 },Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
                             } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
@@ -2455,7 +2459,7 @@ async fn main() {
                                 in_progress_chunks.clear();
                                 chunks.clear();
                                 pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                 menu_status = "Valores padrao das formacoes restaurados.".to_owned();
                             }
                             Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
@@ -2489,7 +2493,7 @@ async fn main() {
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings);
                                 menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
@@ -2504,7 +2508,7 @@ async fn main() {
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings);
                             menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
