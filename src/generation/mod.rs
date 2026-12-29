@@ -3,6 +3,8 @@
 //! Cada sistema recebe um espaço de sementes próprio. Assim, sorteios novos
 //! em um gerador não alteram a sequência aleatória dos demais.
 
+pub mod rocks;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum GenerationSystem {
