@@ -201,28 +201,34 @@ struct GenerationSettings {
 
 #[derive(Clone, Copy)]
 struct BiomeFormationSettings {
-    mountain_size: f32,
-    mountain_spacing: f32,
+    mountain_occupancy: f32,
+    large_group_frequency: f32,
+    medium_group_frequency: f32,
     small_group_frequency: f32,
+    large_mountain_size: f32,
+    medium_mountain_size: f32,
+    small_mountain_size: f32,
+    mountain_spacing: f32,
     irregularity: f32,
     regional_concentration: f32,
     detail: f32,
-    large_group_frequency: f32,
-    medium_group_frequency: f32,
     fill_mountain_holes: bool,
 }
 
 impl BiomeFormationSettings {
     fn from_generation(settings: &GenerationSettings) -> Self {
         Self {
-            mountain_size: settings.mountain_size,
+            mountain_occupancy: 35.0,
+            large_group_frequency: 30.0,
+            medium_group_frequency: 30.0,
+            small_group_frequency: 40.0,
+            large_mountain_size: settings.mountain_size * 2.0,
+            medium_mountain_size: settings.mountain_size,
+            small_mountain_size: settings.mountain_size * 0.5,
             mountain_spacing: settings.mountain_spacing,
-            small_group_frequency: settings.small_group_frequency,
             irregularity: settings.irregularity,
             regional_concentration: settings.regional_concentration,
             detail: settings.detail,
-            large_group_frequency: settings.large_group_frequency,
-            medium_group_frequency: settings.medium_group_frequency,
             fill_mountain_holes: settings.fill_mountain_holes,
         }
     }
@@ -240,14 +246,17 @@ fn blend_biome_formations(
         .filter(|(settings, _)| settings.fill_mountain_holes)
         .map(|(_, weight)| *weight).sum();
     BiomeFormationSettings {
-        mountain_size: blend(|v| v.mountain_size),
-        mountain_spacing: blend(|v| v.mountain_spacing),
+        mountain_occupancy: blend(|v| v.mountain_occupancy),
+        large_group_frequency: blend(|v| v.large_group_frequency),
+        medium_group_frequency: blend(|v| v.medium_group_frequency),
         small_group_frequency: blend(|v| v.small_group_frequency),
+        large_mountain_size: blend(|v| v.large_mountain_size),
+        medium_mountain_size: blend(|v| v.medium_mountain_size),
+        small_mountain_size: blend(|v| v.small_mountain_size),
+        mountain_spacing: blend(|v| v.mountain_spacing),
         irregularity: blend(|v| v.irregularity),
         regional_concentration: blend(|v| v.regional_concentration),
         detail: blend(|v| v.detail),
-        large_group_frequency: blend(|v| v.large_group_frequency),
-        medium_group_frequency: blend(|v| v.medium_group_frequency),
         fill_mountain_holes: fill_weight >= 0.5,
     }
 }
@@ -841,62 +850,45 @@ fn value_noise(x: f32, y: f32) -> f32 {
 fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
     let x = gx as f32;
     let y = gy as f32;
-
-    // Os parâmetros de formação são interpolados pelos pesos dos biomas,
-    // preservando transições contínuas entre regiões.
     let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
     let formation = blend_biome_formations(biome, formations);
 
-    // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
+    let large_weight = if formation.large_mountain_size > 0.0 { formation.large_group_frequency } else { 0.0 };
+    let medium_weight = if formation.medium_mountain_size > 0.0 { formation.medium_group_frequency } else { 0.0 };
+    let small_weight = if formation.small_mountain_size > 0.0 { formation.small_group_frequency } else { 0.0 };
+    let total_frequency = large_weight + medium_weight + small_weight;
+
+    if formation.mountain_occupancy <= 0.0 || total_frequency <= 0.0 { return false; }
+    if formation.mountain_occupancy >= 100.0 { return true; }
+
     let warp_amount = settings.warp_amount * formation.irregularity;
     let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
     let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
     let wx = x + warp_x;
     let wy = y + warp_y;
 
-    // O tamanho controla diretamente a escala espacial das massas. O limite
-    // anterior de 0.09 saturava valores baixos (como 0.1), impedindo que as
-    // montanhas realmente diminuíssem. A faixa maior mantém esse controle útil.
-    let broad_scale = (settings.broad * 0.22 / formation.mountain_size.max(0.1)).clamp(0.003, 0.36);
-    let detail_scale = (formation.detail * 0.65).clamp(0.025, 0.65);
-    // As escalas espaciais definem exclusivamente o tamanho das categorias.
-    // Os parâmetros de frequência alteram apenas a chance de cada campo
-    // ultrapassar o limiar, sem modificar a dimensão das formações.
-    let large_scale = broad_scale;
-    let broad = value_noise(wx * large_scale, wy * large_scale);
-    let medium_scale = broad_scale * 2.8;
-    let medium = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
-    let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
+    let large_scale = (settings.broad * 0.22 / formation.large_mountain_size.max(0.001)).clamp(0.003, 0.36);
+    let medium_scale = (settings.broad * 0.22 / formation.medium_mountain_size.max(0.001) * 2.8).clamp(0.003, 0.65);
+    let small_scale = (formation.detail * 0.65 / formation.small_mountain_size.max(0.001)).clamp(0.025, 0.65);
+    let large_field = value_noise(wx * large_scale, wy * large_scale);
+    let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
+    let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
 
-    // Campo independente de concentração regional, em escala bem maior
-    // que as formações. Ele cria zonas abertas e zonas com mais rocha,
-    // sem impor espaçamento regular entre montanhas.
     let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
-    let concentration = value_noise(
-        x * region_scale + 137.4,
-        y * region_scale - 83.2,
-    );
+    let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
+    let category = concentration * total_frequency;
+    let selected_field = if category < large_weight {
+        large_field
+    } else if category < large_weight + medium_weight {
+        medium_field
+    } else {
+        small_field
+    };
 
-    // Em regiões pouco concentradas o limiar sobe; em regiões concentradas
-    // ele desce. A variação é limitada para preservar a identidade do ruído
-    // multiescala e seus contornos.
-    let regional_threshold = (
-        settings.island_threshold + (0.5 - concentration) * formation.regional_concentration
-    ).clamp(0.48, 0.88);
-
-    // Frequência maior reduz o limiar efetivo daquela categoria e aumenta
-    // sua ocorrência. Os deslocamentos não alteram as escalas nem o tamanho.
-    let large_presence = broad + (formation.large_group_frequency - 1.0) * 0.08;
-    let medium_presence = medium + (formation.medium_group_frequency - 1.0) * 0.08;
-    let small_presence = detail + (formation.small_group_frequency - 0.35) * 0.12;
-
-    // A escala ampla define as massas; escalas menores recortam e variam
-    // as bordas sem transformar tudo em pequenos círculos.
-    let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
-    let terrain = large_presence * (settings.broad_weight / weight_sum)
-        + medium_presence * (settings.medium_weight / weight_sum)
-        + small_presence * (settings.detail_weight / weight_sum);
-    terrain >= regional_threshold
+    let target_occupancy = formation.mountain_occupancy / 100.0;
+    let regional_adjustment = (0.5 - concentration) * formation.regional_concentration * 0.15;
+    let threshold = (1.0 - target_occupancy + regional_adjustment).clamp(0.0, 1.0);
+    selected_field >= threshold
 }
 
 // Uma etapa determinística de autômato celular remove pontos isolados,
@@ -1870,23 +1862,55 @@ fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormati
     let fallback = BiomeFormationSettings::from_generation(settings);
     let mut result = [fallback; 5];
     let Ok(contents) = read_settings_section("biome_formations") else { return result; };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() != 45 || values.iter().any(|value| !value.is_finite()) { return result; }
+    let mut values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    if values.iter().any(|value| !value.is_finite()) { return result; }
+
+    // Migra o formato antigo (9 valores por bioma) para o novo formato.
+    if values.len() == 45 {
+        let old = values;
+        values = Vec::with_capacity(60);
+        for i in 0..5 {
+            let v = &old[i * 9..i * 9 + 9];
+            let raw = [v[6].max(0.0), v[7].max(0.0), v[2].max(0.0)];
+            let sum = raw.iter().sum::<f32>();
+            let shares = if sum > 0.0 {
+                [raw[0] * 100.0 / sum, raw[1] * 100.0 / sum, raw[2] * 100.0 / sum]
+            } else { [30.0, 30.0, 40.0] };
+            values.extend_from_slice(&[
+                35.0, shares[0], shares[1], shares[2],
+                v[0] * 2.0, v[0], v[0] * 0.5,
+                v[1], v[3], v[4], v[5], v[8],
+            ]);
+        }
+    }
+    if values.len() != 60 { return result; }
+
     for i in 0..5 {
-        let base = i * 9;
-        let v = &values[base..base + 9];
-        if !(0.1..=5.0).contains(&v[0]) || !(0.1..=5.0).contains(&v[1])
-            || !(0.0..=1.0).contains(&v[2]) || !(0.0..=5.0).contains(&v[3])
-            || !(0.0..=1.0).contains(&v[4]) || !(0.01..=2.0).contains(&v[5])
-            || !(0.0..=3.0).contains(&v[6]) || !(0.0..=3.0).contains(&v[7])
-            || (v[8] != 0.0 && v[8] != 1.0) {
+        let base = i * 12;
+        let v = &values[base..base + 12];
+        let sum = v[1] + v[2] + v[3];
+        if !(0.0..=100.0).contains(&v[0])
+            || v[1..=3].iter().any(|value| !(0.0..=100.0).contains(value))
+            || (sum - 100.0).abs() > 0.001
+            || v[4..=6].iter().any(|value| *value < 0.0)
+            || !(0.1..=5.0).contains(&v[7]) || !(0.0..=5.0).contains(&v[8])
+            || !(0.0..=1.0).contains(&v[9]) || !(0.01..=2.0).contains(&v[10])
+            || (v[11] != 0.0 && v[11] != 1.0) {
             return [fallback; 5];
         }
         result[i] = BiomeFormationSettings {
-            mountain_size: v[0], mountain_spacing: v[1], small_group_frequency: v[2],
-            irregularity: v[3], regional_concentration: v[4], detail: v[5],
-            large_group_frequency: v[6], medium_group_frequency: v[7],
-            fill_mountain_holes: v[8] >= 0.5,
+            mountain_occupancy: v[0],
+            large_group_frequency: v[1],
+            medium_group_frequency: v[2],
+            small_group_frequency: v[3],
+            large_mountain_size: v[4],
+            medium_mountain_size: v[5],
+            small_mountain_size: v[6],
+            mountain_spacing: v[7],
+            irregularity: v[8],
+            regional_concentration: v[9],
+            detail: v[10],
+            fill_mountain_holes: v[11] >= 0.5,
         };
     }
     result
@@ -1895,9 +1919,10 @@ fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormati
 fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for f in formations {
-        for value in [f.mountain_size, f.mountain_spacing, f.small_group_frequency,
-            f.irregularity, f.regional_concentration, f.detail, f.large_group_frequency,
-            f.medium_group_frequency, if f.fill_mountain_holes { 1.0 } else { 0.0 }] {
+        for value in [f.mountain_occupancy, f.large_group_frequency, f.medium_group_frequency,
+            f.small_group_frequency, f.large_mountain_size, f.medium_mountain_size,
+            f.small_mountain_size, f.mountain_spacing, f.irregularity,
+            f.regional_concentration, f.detail, if f.fill_mountain_holes { 1.0 } else { 0.0 }] {
             contents.push_str(&format!("{value:.4}\n"));
         }
     }
@@ -1906,7 +1931,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 140], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1936,13 +1961,13 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>if *water_tab==0 {19} else {85+(*water_tab-1)*8},4=>27,_=>0};
+            *focused=match *page_id{1=>4,2=>if *water_tab==0 {19} else {100+(*water_tab-1)*8},4=>27,_=>0};
             *scroll = 0.0;
         }
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 14 } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -2019,11 +2044,11 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,if *water_tab==i {SKYBLUE}else{GRAY});
             let fs=if i==2||i==4 {15.0}else{17.0}; let tw=measure_text(label,None,fs as u16,1.0).width;
             draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,fs,WHITE);
-            if clicked&&rect.contains(vec2(mx,my)){*water_tab=i;*scroll=0.0;*focused=if i==0 {19}else{85+(i-1)*8};}
+            if clicked&&rect.contains(vec2(mx,my)){*water_tab=i;*scroll=0.0;*focused=if i==0 {19}else{100+(i-1)*8};}
         }
         let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
         let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
-        for i in 0..8 { let index=if *water_tab==0 {19+i} else {85+(*water_tab-1)*8+i}; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+        for i in 0..8 { let index=if *water_tab==0 {19+i} else {100+(*water_tab-1)*8+i}; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
             draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
             let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
@@ -2051,11 +2076,11 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             if clicked && rect.contains(vec2(mx, my)) {
                 *biome_tab = i;
                 *scroll = 0.0;
-                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 11 };
+                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 14 };
             }
         }
 
-        let visible_count = if *biome_tab == 0 { 2 } else { 11 };
+        let visible_count = if *biome_tab == 0 { 2 } else { 14 };
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
                 if row == 0 {
@@ -2065,24 +2090,29 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
                 }
             } else {
                 let biome_index = *biome_tab - 1;
-                let base = 30 + biome_index * 11;
-                let labels = ["Tamanho das montanhas", "Distância entre montanhas",
-                    "Quantidade de grupos pequenos", "Irregularidade",
-                    "Intensidade da concentração regional", "Detalhamento das formações",
-                    "Quantidade de grupos grandes", "Quantidade de grupos médios",
-                    "Preencher buracos nas montanhas", "Quantidade de pedras", "Quantidade de árvores"];
-                let descriptions = ["Escala das formações (0.1 a 5).",
-                    "Distância entre regiões de concentração (0.1 a 5).",
-                    "Frequência de agrupamentos pequenos (0 a 1).",
-                    "Intensidade das deformações (0 a 5).",
-                    "Contraste entre regiões abertas e rochosas (0 a 1).",
-                    "Detalhes dos contornos (0.01 a 2).",
-                    "Frequência das grandes formações (0 a 3).",
-                    "Frequência das formações médias (0 a 3).",
+                let base = 30 + biome_index * 14;
+                let labels = ["Ocupação de montanhas", "Frequência de montanhas grandes",
+                    "Frequência de montanhas médias", "Frequência de montanhas pequenas",
+                    "Tamanho de montanhas grandes", "Tamanho de montanhas médias",
+                    "Tamanho de montanhas pequenas", "Distância entre montanhas",
+                    "Irregularidade", "Intensidade da concentração regional",
+                    "Detalhamento das formações", "Preencher buracos nas montanhas",
+                    "Quantidade de pedras", "Quantidade de árvores"];
+                let descriptions = ["Área do bioma ocupada por montanhas (0 a 100%).",
+                    "Participação das formações grandes na distribuição (0 a 100%).",
+                    "Participação das formações médias na distribuição (0 a 100%).",
+                    "Participação das formações pequenas na distribuição (0 a 100%).",
+                    "Dimensão das formações grandes; 0 desativa esse tipo.",
+                    "Dimensão das formações médias; 0 desativa esse tipo.",
+                    "Dimensão das formações pequenas; 0 desativa esse tipo.",
+                    "Distância entre regiões de concentração.",
+                    "Intensidade das deformações dos contornos.",
+                    "Variação regional da concentração.",
+                    "Detalhes dos contornos das formações.",
                     "1 preenche cavidades cercadas; 0 mantém os buracos.",
                     "Quantidade de pedras isoladas neste bioma (0 a 100%).",
                     "Quantidade de árvores neste bioma (0 a 100%)."];
-                let index = if row == 9 { base + 9 } else if row == 10 { base + 10 } else { base + row };
+                let index = base + row;
                 (index, labels[row], descriptions[row])
             };
             let y = list_top + row as f32 * row_height - *scroll;
@@ -2368,7 +2398,7 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
-    let mut draft_fields: [String; 125] = std::array::from_fn(|_| String::new());
+    let mut draft_fields: [String; 140] = std::array::from_fn(|_| String::new());
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -2393,21 +2423,22 @@ async fn main() {
         initial_water_settings.lake_size, initial_water_settings.lake_sinuosity].iter().enumerate() {
         draft_fields[19 + i] = value.to_string();
     }
-    for i in 0..5 { for (offset,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[85+i*8+offset]=value.to_string(); } }
+    for i in 0..5 { for (offset,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[100+i*8+offset]=value.to_string(); } }
     draft_fields[27] = load_biome_size().to_string();
     draft_fields[28] = (load_scattered_stone_density() * 100.0).to_string();
     draft_fields[29] = (load_tree_density() * 100.0).to_string();
     for i in 0..5 {
-        let base = 30 + i * 11;
+        let base = 30 + i * 14;
         let f = biome_formations[i];
-        for (offset, value) in [f.mountain_size, f.mountain_spacing, f.small_group_frequency,
-            f.irregularity, f.regional_concentration, f.detail, f.large_group_frequency,
-            f.medium_group_frequency].iter().enumerate() {
+        for (offset, value) in [f.mountain_occupancy, f.large_group_frequency, f.medium_group_frequency,
+            f.small_group_frequency, f.large_mountain_size, f.medium_mountain_size,
+            f.small_mountain_size, f.mountain_spacing, f.irregularity,
+            f.regional_concentration, f.detail].iter().enumerate() {
             draft_fields[base + offset] = value.to_string();
         }
-        draft_fields[base + 8] = if f.fill_mountain_holes { "1" } else { "0" }.to_owned();
-        draft_fields[base + 9] = (initial_stone_densities[i] * 100.0).to_string();
-        draft_fields[base + 10] = (initial_tree_densities[i] * 100.0).to_string();
+        draft_fields[base + 11] = if f.fill_mountain_holes { "1" } else { "0" }.to_owned();
+        draft_fields[base + 12] = (initial_stone_densities[i] * 100.0).to_string();
+        draft_fields[base + 13] = (initial_tree_densities[i] * 100.0).to_string();
     }
     let mut focused_field = 0usize;
     let mut selected_page = 4usize;
@@ -2592,7 +2623,7 @@ async fn main() {
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
                     } else if selected_page == 2 {
-                        let base=if water_tab==0 {19} else {85+(water_tab-1)*8};
+                        let base=if water_tab==0 {19} else {100+(water_tab-1)*8};
                         let parsed: Option<[f32;8]>=(|| Some(std::array::from_fn(|i| draft_fields[base+i].parse::<f32>().unwrap_or(f32::NAN))))();
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[5]>=0.0&&v[6]>0.0&&v[7]>=0.0;
@@ -2620,37 +2651,44 @@ async fn main() {
                             let mut stone_densities = [0.0; 5];
                             let mut tree_densities = [0.0; 5];
                             for i in 0..5 {
-                                let base = 30 + i * 11;
+                                let base = 30 + i * 14;
                                 parsed_formations[i] = BiomeFormationSettings {
-                                    mountain_size: draft_fields[base].parse().ok()?,
-                                    mountain_spacing: draft_fields[base + 1].parse().ok()?,
-                                    small_group_frequency: draft_fields[base + 2].parse().ok()?,
-                                    irregularity: draft_fields[base + 3].parse().ok()?,
-                                    regional_concentration: draft_fields[base + 4].parse().ok()?,
-                                    detail: draft_fields[base + 5].parse().ok()?,
-                                    large_group_frequency: draft_fields[base + 6].parse().ok()?,
-                                    medium_group_frequency: draft_fields[base + 7].parse().ok()?,
+                                    mountain_occupancy: draft_fields[base].parse().ok()?,
+                                    large_group_frequency: draft_fields[base + 1].parse().ok()?,
+                                    medium_group_frequency: draft_fields[base + 2].parse().ok()?,
+                                    small_group_frequency: draft_fields[base + 3].parse().ok()?,
+                                    large_mountain_size: draft_fields[base + 4].parse().ok()?,
+                                    medium_mountain_size: draft_fields[base + 5].parse().ok()?,
+                                    small_mountain_size: draft_fields[base + 6].parse().ok()?,
+                                    mountain_spacing: draft_fields[base + 7].parse().ok()?,
+                                    irregularity: draft_fields[base + 8].parse().ok()?,
+                                    regional_concentration: draft_fields[base + 9].parse().ok()?,
+                                    detail: draft_fields[base + 10].parse().ok()?,
                                     fill_mountain_holes: {
-                                        let value = draft_fields[base + 8].parse::<f32>().ok()?;
+                                        let value = draft_fields[base + 11].parse::<f32>().ok()?;
                                         if value != 0.0 && value != 1.0 { return None; }
                                         value >= 0.5
                                     },
                                 };
-                                stone_densities[i] = draft_fields[base + 9].parse::<f32>().ok()? / 100.0;
-                                tree_densities[i] = draft_fields[base + 10].parse::<f32>().ok()? / 100.0;
+                                stone_densities[i] = draft_fields[base + 12].parse::<f32>().ok()? / 100.0;
+                                tree_densities[i] = draft_fields[base + 13].parse::<f32>().ok()? / 100.0;
                             }
                             Some((parsed_formations, stone_densities, tree_densities))
                         })();
                         if let (Some(size), Some(rock_height), Some((formations, stone_densities, tree_densities))) = (size, rock_height, parsed) {
                             let formation_values_valid = formations.iter().all(|f|
-                                f.mountain_size.is_finite() && (0.1..=5.0).contains(&f.mountain_size)
+                                f.mountain_occupancy.is_finite() && (0.0..=100.0).contains(&f.mountain_occupancy)
+                                && f.large_group_frequency.is_finite() && (0.0..=100.0).contains(&f.large_group_frequency)
+                                && f.medium_group_frequency.is_finite() && (0.0..=100.0).contains(&f.medium_group_frequency)
+                                && f.small_group_frequency.is_finite() && (0.0..=100.0).contains(&f.small_group_frequency)
+                                && (f.large_group_frequency + f.medium_group_frequency + f.small_group_frequency - 100.0).abs() <= 0.001
+                                && f.large_mountain_size.is_finite() && f.large_mountain_size >= 0.0
+                                && f.medium_mountain_size.is_finite() && f.medium_mountain_size >= 0.0
+                                && f.small_mountain_size.is_finite() && f.small_mountain_size >= 0.0
                                 && f.mountain_spacing.is_finite() && (0.1..=5.0).contains(&f.mountain_spacing)
-                                && f.small_group_frequency.is_finite() && (0.0..=1.0).contains(&f.small_group_frequency)
                                 && f.irregularity.is_finite() && (0.0..=5.0).contains(&f.irregularity)
                                 && f.regional_concentration.is_finite() && (0.0..=1.0).contains(&f.regional_concentration)
-                                && f.detail.is_finite() && (0.01..=2.0).contains(&f.detail)
-                                && f.large_group_frequency.is_finite() && (0.0..=3.0).contains(&f.large_group_frequency)
-                                && f.medium_group_frequency.is_finite() && (0.0..=3.0).contains(&f.medium_group_frequency));
+                                && f.detail.is_finite() && (0.01..=2.0).contains(&f.detail));
                             let valid = size.is_finite() && size > 0.0 && rock_height.is_finite() && rock_height > 0.0
                                 && formation_values_valid
                                 && stone_densities.iter().chain(tree_densities.iter()).all(|v| v.is_finite() && (0.0..=1.0).contains(v));
@@ -2680,7 +2718,7 @@ async fn main() {
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
                                 }
                             } else {
-                                menu_status = "Valores invalidos: tamanho dos biomas > 0; altura > 0; confira os limites dos parametros e densidades (0-100%).".to_owned();
+                                menu_status = "Valores invalidos: frequencias de montanhas devem somar 100; ocupacao entre 0 e 100; tamanhos >= 0; confira os demais parametros e densidades.".to_owned();
                             }
                         } else {
                             menu_status = "Preencha todos os campos dos biomas com numeros validos.".to_owned();
@@ -2780,16 +2818,18 @@ async fn main() {
                                     let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
                                     set_biome_stone_density(biome, default_stone_densities[i]);
                                     set_biome_tree_density(biome, default_tree_densities[i]);
-                                    let base = 30 + i * 11;
-                                    for (offset, value) in [default_formation.mountain_size, default_formation.mountain_spacing,
-                                        default_formation.small_group_frequency, default_formation.irregularity,
-                                        default_formation.regional_concentration, default_formation.detail,
-                                        default_formation.large_group_frequency, default_formation.medium_group_frequency].iter().enumerate() {
+                                    let base = 30 + i * 14;
+                                    for (offset, value) in [default_formation.mountain_occupancy,
+                                        default_formation.large_group_frequency, default_formation.medium_group_frequency,
+                                        default_formation.small_group_frequency, default_formation.large_mountain_size,
+                                        default_formation.medium_mountain_size, default_formation.small_mountain_size,
+                                        default_formation.mountain_spacing, default_formation.irregularity,
+                                        default_formation.regional_concentration, default_formation.detail].iter().enumerate() {
                                         draft_fields[base + offset] = value.to_string();
                                     }
-                                    draft_fields[base + 8] = if default_formation.fill_mountain_holes { "1" } else { "0" }.to_owned();
-                                    draft_fields[base + 9] = (default_stone_densities[i] * 100.0).to_string();
-                                    draft_fields[base + 10] = (default_tree_densities[i] * 100.0).to_string();
+                                    draft_fields[base + 11] = if default_formation.fill_mountain_holes { "1" } else { "0" }.to_owned();
+                                    draft_fields[base + 12] = (default_stone_densities[i] * 100.0).to_string();
+                                    draft_fields[base + 13] = (default_tree_densities[i] * 100.0).to_string();
                                 }
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
@@ -2808,7 +2848,7 @@ async fn main() {
                                 for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[19+offset]=value.to_string();}
                             } else {
                                 water_settings[water_tab-1]=defaults;
-                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[85+(water_tab-1)*8+offset]=value.to_string();}
+                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[100+(water_tab-1)*8+offset]=value.to_string();}
                             }
                             generation_epoch=generation_epoch.wrapping_add(1);
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
