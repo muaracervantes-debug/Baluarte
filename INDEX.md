@@ -14,8 +14,9 @@ Baluarte/
 │   └── generation/
 │       ├── mod.rs           # Ponto de entrada da geração procedural:
 │       │                    # módulos e sementes independentes por sistema
-│       └── rocks.rs         # Tipos e combinação das configurações de
-│                            # formações rochosas por bioma
+│       ├── rocks.rs         # Configurações e combinação das formações
+│       │                    # rochosas por bioma
+│       └── water.rs         # Configurações e conversões dos sistemas de água
 ├── Cargo.toml               # Dependências e configuração do projeto Rust
 ├── README.md                # Visão geral e instruções do projeto
 ├── run_game.bat             # Inicialização do jogo no Windows
@@ -28,9 +29,10 @@ Baluarte/
 |---|---|---|
 | Distribuição dos biomas | `src/biomes.rs` | Calcula os pesos dos cinco biomas em coordenadas globais. |
 | Configurações das formações rochosas | `src/generation/rocks.rs` | Define os dados das formações por bioma e combina seus valores conforme os pesos locais. |
+| Configurações de água | `src/generation/water.rs` | Define `WaterSettings`, valores padrão, mapeamento das seções por bioma e conversão dos parâmetros. |
 | Sementes dos geradores | `src/generation/mod.rs` | Mantém sementes determinísticas separadas por sistema. |
 | Geração e integração dos chunks | `src/main.rs` | Ainda concentra a orquestração dos geradores, a montagem dos dados dos chunks e a integração com o cache e os workers. |
-| Rios e lagos | `src/main.rs` | As configurações e funções de água ainda estão neste arquivo. |
+| Rios e lagos | `src/main.rs` | As rotinas de geração geométrica ainda estão neste arquivo; os dados de configuração já estão em `src/generation/water.rs`. |
 | Árvores e pedras isoladas | `src/main.rs` | A seleção dos elementos naturais ainda está neste arquivo. |
 | Malhas e níveis de detalhe | `src/main.rs` | Construção das malhas e integração com a renderização ainda estão neste arquivo. |
 
