@@ -874,9 +874,11 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
 
-    let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
-    let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
-    let category = concentration * total_frequency;
+    // A escolha do tipo usa um campo próprio, em escala curta. Assim os
+    // tipos se alternam em agrupamentos locais, sem herdar as enormes regiões
+    // criadas pelo campo de concentração regional.
+    let category_noise = value_noise(wx * 0.30 + 137.4, wy * 0.30 - 83.2);
+    let category = category_noise * total_frequency;
     let selected_field = if category < large_weight {
         large_field
     } else if category < large_weight + medium_weight {
@@ -885,6 +887,10 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
         small_field
     };
 
+    // A concentração regional continua controlando somente a distribuição
+    // da ocupação, sem decidir qual tamanho de montanha aparece.
+    let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
+    let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
     let target_occupancy = formation.mountain_occupancy / 100.0;
     let regional_adjustment = (0.5 - concentration) * formation.regional_concentration * 0.15;
     let threshold = (1.0 - target_occupancy + regional_adjustment).clamp(0.0, 1.0);
