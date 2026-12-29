@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, scattered_stone_density, set_tree_density, tree_density, set_biome_rock_size, biome_rock_size, set_biome_rock_frequency, biome_rock_frequency, Biome};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, scattered_stone_density, set_tree_density, tree_density, set_biome_rock_size, biome_rock_size, set_biome_rock_frequency, biome_rock_frequency, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -1309,7 +1309,10 @@ fn is_isolated_stone_candidate(gx: i32, gy: i32) -> bool {
         (gx as f32 + 0.5) * ROCK_GRID,
         (gy as f32 + 0.5) * ROCK_GRID,
     );
-    random01(scattered_stone_seed(gx, gy)) < scattered_stone_density() * biome.get(Biome::Stonefield)
+    random01(scattered_stone_seed(gx, gy)) < biome.as_array().iter().enumerate().map(|(i, weight)| {
+        let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
+        weight * biome_stone_density(kind)
+    }).sum::<f32>()
 }
 
 fn scattered_stone_priority(gx: i32, gy: i32) -> f32 {
@@ -1491,7 +1494,11 @@ fn generate_chunk(
                 + biome.get(Biome::Plains) * 0.001
                 + biome.get(Biome::Mountainous) * 0.001
                 + biome.get(Biome::Stonefield) * 0.002;
-            let chance = biome_chance * (tree_density() / 0.08).clamp(0.0, 12.5);
+            let tree_multiplier = biome.as_array().iter().enumerate().map(|(i, weight)| {
+                let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
+                weight * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
+            }).sum::<f32>();
+            let chance = biome_chance * tree_multiplier;
             let local_x = gx - chunk_x * CHUNK_CELLS + 1;
             let local_y = gy - chunk_y * CHUNK_CELLS + 1;
             let mut blocked = false;
@@ -1696,7 +1703,7 @@ fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 60], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1732,7 +1739,7 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 3 } else { 2 } } else { 8 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 1 } else { 4 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1835,20 +1842,13 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
         }
 
         let biome_names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
-        let visible_count = if *biome_tab == 0 { 3 } else { 2 };
+        let visible_count = if *biome_tab == 0 { 1 } else { 4 };
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
-                let data = [
-                    (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
-                    (28, "Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
-                    (29, "Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
-                ];
-                data[row]
+                (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo.")
             } else {
                 let biome_index = *biome_tab - 1;
-                let field_index = 30 + biome_index * 2 + row;
-                let label = if row == 0 { "Tamanho das montanhas em " } else { "Frequência das montanhas em " };
-                let description = if row == 0 { "Multiplicador do tamanho (0.1 a 5)." } else { "Densidade das formações (0 a 3; padrão 1)." };
+                let field_index = 30 + biome_index * 6 + row;
                 let full_label = match (biome_index, row) {
                     (0, 0) => "Tamanho das montanhas em Planícies",
                     (0, 1) => "Frequência das montanhas em Planícies",
@@ -1859,9 +1859,24 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
                     (3, 0) => "Tamanho das montanhas em Campo de pedra",
                     (3, 1) => "Frequência das montanhas em Campo de pedra",
                     (4, 0) => "Tamanho das montanhas em Pântano",
-                    _ => "Frequência das montanhas em Pântano",
+                    (4, 1) => "Frequência das montanhas em Pântano",
+                    (0, 2) => "Quantidade de pedras em Planícies",
+                    (1, 2) => "Quantidade de pedras em Regiões montanhosas",
+                    (2, 2) => "Quantidade de pedras em Bosque",
+                    (3, 2) => "Quantidade de pedras em Campo de pedra",
+                    (4, 2) => "Quantidade de pedras em Pântano",
+                    (0, 3) => "Quantidade de árvores em Planícies",
+                    (1, 3) => "Quantidade de árvores em Regiões montanhosas",
+                    (2, 3) => "Quantidade de árvores em Bosque",
+                    (3, 3) => "Quantidade de árvores em Campo de pedra",
+                    _ => "Quantidade de árvores em Pântano",
                 };
-                let _ = (label, biome_names[biome_index]);
+                let description = match row {
+                    0 => "Multiplicador do tamanho (0.1 a 5).",
+                    1 => "Densidade das formações (0 a 3; padrão 1).",
+                    _ => "Quantidade neste bioma (0 a 100%).",
+                };
+                let _ = biome_names[biome_index];
                 (field_index, full_label, description)
             };
             let y = list_top + row as f32 * row_height - *scroll;
@@ -2090,11 +2105,11 @@ async fn main() {
         load_biome_size().to_string(),
         (load_scattered_stone_density() * 100.0).to_string(),
         (load_tree_density() * 100.0).to_string(),
-        initial_rock_sizes[0].to_string(), initial_rock_frequencies[0].to_string(),
-        initial_rock_sizes[1].to_string(), initial_rock_frequencies[1].to_string(),
-        initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(),
-        initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(),
-        initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(),
+        initial_rock_sizes[0].to_string(), initial_rock_frequencies[0].to_string(), "0".to_owned(), "8".to_owned(),
+        initial_rock_sizes[1].to_string(), initial_rock_frequencies[1].to_string(), "0".to_owned(), "8".to_owned(),
+        initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(), "0".to_owned(), "8".to_owned(),
+        initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(), "8".to_owned(), "8".to_owned(),
+        initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(), "0".to_owned(), "8".to_owned(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
