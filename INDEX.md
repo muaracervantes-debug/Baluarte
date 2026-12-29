@@ -76,4 +76,4 @@ Os itens acima descrevem o destino da refatoração, não significam que todos o
 - Árvores e pedras isoladas já usam diretamente a probabilidade do bioma dominante da posição, sem multiplicadores ou mistura com biomas vizinhos. A composição ainda resolve colisões e espaçamento.
 - Água revisada: chances de 0 a 100%, dimensões em células, sem multiplicadores por bioma. Montanhas ainda pendentes.
 
-A aba Geral de água serve como padrão para biomas sem configuração própria. Arquivos antigos de 6/8 campos são convertidos aproximadamente para o formato de 9 campos. Rios podem se cruzar; nenhuma rota elimina outra por bioma. O custo estimado de busca é validado antes de aceitar configurações.
+A aba Geral de água serve como padrão para biomas sem configuração própria. Arquivos antigos de 6/8 campos são convertidos aproximadamente para o formato de 9 campos. Cruzamentos entre rios são filtrados por prioridade determinística, com junções próximas às extremidades permitidas pela regra geométrica anterior. A geração de lagos permanece independente. O custo estimado de busca é validado antes de aceitar configurações.
