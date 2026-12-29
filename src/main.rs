@@ -2760,7 +2760,7 @@ async fn main() {
                     } else if selected_page==2 {
                         let defaults=WaterSettings::default();
                         match save_water_settings(&defaults){Ok(())=>{
-                            water_settings=defaults;
+                            water_settings=[defaults; 5];
                             draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
                             draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
                             generation_epoch=generation_epoch.wrapping_add(1);
