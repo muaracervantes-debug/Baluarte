@@ -2686,8 +2686,10 @@ async fn main() {
                         if let Some(v)=parsed {
                             let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
                             if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
-                                match save_water_settings(&updated){Ok(())=>{
-                                    water_settings=[updated; 5];
+                                match save_water_settings_section("water",&updated){Ok(())=>{
+                                    for i in 0..5 {
+                                        water_settings[i]=load_water_settings_from_section(water_settings_section(i),updated);
+                                    }
                                     generation_epoch=generation_epoch.wrapping_add(1);
                                     generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                     in_progress_chunks.clear();
