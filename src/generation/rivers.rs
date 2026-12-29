@@ -9,6 +9,7 @@ pub(crate) struct RiverRoute {
     phase: f32,
     meander: f32,
     width_start: f32,
+    seed: u32,
 }
 
 fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -43,6 +44,7 @@ fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings,biome_index:usize)->Op
         phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
         meander:20.0*settings.river_sinuosity,
         width_start:0.5*settings.river_width,
+        seed,
     })
 }
 
@@ -86,6 +88,45 @@ fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
     false
 }
 
+fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
+    let margin_a = a.meander.abs() * 1.3 + a.width_start;
+    let margin_b = b.meander.abs() * 1.3 + b.width_start;
+    if a.start.x.min(a.end.x) - margin_a > b.start.x.max(b.end.x) + margin_b
+        || b.start.x.min(b.end.x) - margin_b > a.start.x.max(a.end.x) + margin_a
+        || a.start.y.min(a.end.y) - margin_a > b.start.y.max(b.end.y) + margin_b
+        || b.start.y.min(b.end.y) - margin_b > a.start.y.max(a.end.y) + margin_a
+    {
+        return false;
+    }
+    fn orientation(p: Vec2, q: Vec2, r: Vec2) -> f32 {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    }
+    let mut a0 = river_point(a, 0.0);
+    let b0 = river_point(b, 0.0);
+    for i in 1..=16 {
+        let a1 = river_point(a, i as f32 / 16.0);
+        let mut previous_b = b0;
+        for j in 1..=16 {
+            let b1 = river_point(b, j as f32 / 16.0);
+            let o1 = orientation(a0, a1, previous_b);
+            let o2 = orientation(a0, a1, b1);
+            let o3 = orientation(previous_b, b1, a0);
+            let o4 = orientation(previous_b, b1, a1);
+            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+                // Cruzamentos muito perto das pontas sao tratados como juncoes.
+                let ta = i as f32 / 16.0;
+                let tb = j as f32 / 16.0;
+                if (ta > 0.10 && ta < 0.90) || (tb > 0.10 && tb < 0.90) {
+                    return true;
+                }
+            }
+            previous_b = b1;
+        }
+        a0 = a1;
+    }
+    false
+}
+
 pub(crate) fn features_for_chunk(chunk_x: i32, chunk_y: i32, settings_by_biome: &[WaterSettings; 5]) -> Vec<RiverRoute> {
     let first_gx = chunk_x * CHUNK_CELLS;
     let last_gx = first_gx + CHUNK_CELLS - 1;
@@ -107,7 +148,14 @@ pub(crate) fn features_for_chunk(chunk_x: i32, chunk_y: i32, settings_by_biome: 
         }
     }
 
-    candidates
+    candidates.sort_by_key(|route| route.seed);
+    let mut rivers: Vec<RiverRoute> = Vec::new();
+    for candidate in candidates {
+        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) {
+            rivers.push(candidate);
+        }
+    }
+    rivers
 }
 pub(crate) fn contains(gx: i32, gy: i32, rivers: &[RiverRoute]) -> bool {
     rivers.iter().any(|&route| river_contains(gx, gy, route))
