@@ -2125,7 +2125,7 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
                 "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
                 "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
                 "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera.",
-                "Exibe uma grade 15x15 centralizada na tela ao pressionar Tab."];
+                "Exibe a grade do mundo alinhada às células de geração; acompanha o zoom da câmera."];
             for i in 0..9 {
                 let y = list_top + i as f32 * row_height - *scroll;
                 if y < list_top || y + row_height > list_bottom { continue; }
@@ -2354,7 +2354,6 @@ async fn main() {
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
-    let mut show_grid = false;
     let mut show_performance = false;
     let mut debug_options = [true; 9];
     let mut system_info = sysinfo::System::new();
@@ -2506,13 +2505,14 @@ async fn main() {
             }
         }
 
-        // Grade de depuracao alinhada exatamente com as celulas usadas na geracao.
-        if show_grid {
-            let line_color = Color::from_rgba(0, 0, 0, 190);
-            let min_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
-            let max_x = min_x + ROCK_GRID * 40.0;
-            let min_y = (camera_center.y / ROCK_GRID).floor() * ROCK_GRID - ROCK_GRID * 20.0;
-            let max_y = min_y + ROCK_GRID * 40.0;
+        // Grade em coordenadas do mundo: usa o mesmo passo da geração e
+        // acompanha naturalmente o zoom e o movimento da câmera.
+        if show_performance && debug_options[8] {
+            let line_color = Color::from_rgba(0, 0, 0, 150);
+            let min_x = (view_left / ROCK_GRID).floor() * ROCK_GRID;
+            let max_x = (view_right / ROCK_GRID).ceil() * ROCK_GRID;
+            let min_y = (view_top / ROCK_GRID).floor() * ROCK_GRID;
+            let max_y = (view_bottom / ROCK_GRID).ceil() * ROCK_GRID;
             let mut x = min_x;
             while x <= max_x {
                 draw_line_3d(vec3(x, 0.5, min_y), vec3(x, 0.5, max_y), line_color);
@@ -2547,26 +2547,6 @@ async fn main() {
                 zoom,
                 &<[bool; 8]>::try_from(&debug_options[..8]).expect("o painel usa oito indicadores"),
             );
-        }
-        if show_performance && debug_options[8] {
-            // Uma grade impar mantém uma célula exatamente no centro da tela.
-            let cell_size = 28.0_f32;
-            let grid_size = cell_size * 15.0;
-            let left = (screen_width() - grid_size) * 0.5;
-            let top = (screen_height() - grid_size) * 0.5;
-            draw_rectangle(left, top, grid_size, grid_size, Color::from_rgba(8, 12, 18, 105));
-            for i in 0..=15 {
-                let offset = i as f32 * cell_size;
-                let color = if i == 7 || i == 8 {
-                    Color::from_rgba(110, 190, 255, 210)
-                } else {
-                    Color::from_rgba(220, 230, 240, 125)
-                };
-                draw_line(left + offset, top, left + offset, top + grid_size, 1.0, color);
-                draw_line(left, top + offset, left + grid_size, top + offset, 1.0, color);
-            }
-            draw_rectangle_lines(left + 7.0 * cell_size, top + 7.0 * cell_size,
-                cell_size, cell_size, 2.0, SKYBLUE);
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
