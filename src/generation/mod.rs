@@ -9,6 +9,7 @@ pub mod trees;
 pub mod water;
 pub mod lakes;
 pub mod rivers;
+pub mod composition;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
