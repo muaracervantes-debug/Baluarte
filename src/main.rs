@@ -1680,6 +1680,29 @@ fn save_tree_density(density: f32) -> std::io::Result<()> {
     std::fs::write("tree_density.cfg", format!("{:.1}\n", density * 100.0))
 }
 
+fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
+    let old_stone = load_scattered_stone_density();
+    let old_tree = load_tree_density();
+    let mut stones = [0.0, 0.0, 0.0, old_stone, 0.0];
+    let mut trees = [old_tree; 5];
+    if let Ok(contents) = std::fs::read_to_string("biome_natural_density.cfg") {
+        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        for i in 0..5 {
+            if let Some(v) = values.get(i).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { stones[i] = v; }
+            if let Some(v) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { trees[i] = v; }
+        }
+    }
+    (stones, trees)
+}
+
+fn save_biome_natural_densities(stones: &[f32; 5], trees: &[f32; 5]) -> std::io::Result<()> {
+    let mut contents = String::new();
+    for value in stones.iter().chain(trees.iter()) {
+        contents.push_str(&format!("{value:.4}\\n"));
+    }
+    std::fs::write("biome_natural_density.cfg", contents)
+}
+
 fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
     let mut sizes = [1.0; 5];
     let mut frequencies = [1.0; 5];
@@ -1848,7 +1871,7 @@ fn draw_dev_menu(fields: &mut [String; 60], focused: &mut usize, page: &mut usiz
                 (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo.")
             } else {
                 let biome_index = *biome_tab - 1;
-                let field_index = 30 + biome_index * 6 + row;
+                let field_index = 30 + biome_index * 4 + row;
                 let full_label = match (biome_index, row) {
                     (0, 0) => "Tamanho das montanhas em Planícies",
                     (0, 1) => "Frequência das montanhas em Planícies",
@@ -2072,6 +2095,12 @@ async fn main() {
         set_biome_rock_size(biome, initial_rock_sizes[i]);
         set_biome_rock_frequency(biome, initial_rock_frequencies[i]);
     }
+    let (initial_stone_densities, initial_tree_densities) = load_biome_natural_densities();
+    for i in 0..5 {
+        let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
+        set_biome_stone_density(biome, initial_stone_densities[i]);
+        set_biome_tree_density(biome, initial_tree_densities[i]);
+    }
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
@@ -2105,11 +2134,11 @@ async fn main() {
         load_biome_size().to_string(),
         (load_scattered_stone_density() * 100.0).to_string(),
         (load_tree_density() * 100.0).to_string(),
-        initial_rock_sizes[0].to_string(), initial_rock_frequencies[0].to_string(), "0".to_owned(), "8".to_owned(),
-        initial_rock_sizes[1].to_string(), initial_rock_frequencies[1].to_string(), "0".to_owned(), "8".to_owned(),
-        initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(), "0".to_owned(), "8".to_owned(),
-        initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(), "8".to_owned(), "8".to_owned(),
-        initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(), "0".to_owned(), "8".to_owned(),
+        initial_rock_sizes[0].to_string(), initial_rock_frequencies[0].to_string(), (initial_stone_densities[0] * 100.0).to_string(), (initial_tree_densities[0] * 100.0).to_string(),
+        initial_rock_sizes[1].to_string(), initial_rock_frequencies[1].to_string(), (initial_stone_densities[1] * 100.0).to_string(), (initial_tree_densities[1] * 100.0).to_string(),
+        initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(), (initial_stone_densities[2] * 100.0).to_string(), (initial_tree_densities[2] * 100.0).to_string(),
+        initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(), (initial_stone_densities[3] * 100.0).to_string(), (initial_tree_densities[3] * 100.0).to_string(),
+        initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(), (initial_stone_densities[4] * 100.0).to_string(), (initial_tree_densities[4] * 100.0).to_string(),
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
