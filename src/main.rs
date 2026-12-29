@@ -314,11 +314,18 @@ fn migrate_legacy_settings() -> std::io::Result<()> {
     Ok(())
 }
 
+// Preserva a posição de campos inválidos; ignora apenas linhas vazias finais.
+fn parse_settings_values(contents: &str) -> Vec<f32> {
+    contents.trim_end_matches(|c: char| c == '\n' || c == '\r').lines()
+        .map(|line| line.trim().parse::<f32>().unwrap_or(f32::NAN))
+        .collect()
+}
+
 fn load_camera_settings() -> CameraSettings {
     let Ok(contents) = read_settings_section("generation") else {
         return CameraSettings::default();
     };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let values: Vec<f32> = parse_settings_values(&contents);
     if values.len() >= 8
         && values[4].is_finite() && values[4] > 0.0
         && values[5].is_finite() && values[5] > 0.0
@@ -356,7 +363,7 @@ fn load_generation_settings() -> GenerationSettings {
     let Ok(contents) = read_settings_section("generation") else {
         return GenerationSettings::default();
     };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let values: Vec<f32> = parse_settings_values(&contents);
     if values.len() < 4 || !values.iter().take(4).all(|v| v.is_finite())
         || values[0] <= 0.0 || values[1] <= 0.0
         || !(0.0..=1.0).contains(&values[2]) || values[3] <= 0.0
@@ -804,7 +811,7 @@ fn value_noise(x: f32, y: f32) -> f32 {
 
 fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->WaterSettings {
  let Ok(c)=read_settings_section(section) else { return fallback; };
- let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
+ let v:Vec<f32>=parse_settings_values(&c);
  let d=fallback;
  if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
   return WaterSettings {
@@ -1138,7 +1145,7 @@ fn load_biome_size() -> f32 {
 }
 
 fn save_biome_size(size: f32) -> std::io::Result<()> {
-    write_settings_section("biomes", &format!("{size:.2}\n"))
+    write_settings_section("biomes", &format!("{size}\n"))
 }
 
 fn load_scattered_stone_density() -> f32 {
@@ -1150,7 +1157,7 @@ fn load_scattered_stone_density() -> f32 {
 }
 
 fn save_scattered_stone_density(density: f32) -> std::io::Result<()> {
-    write_settings_section("legacy_stone_density", &format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_stone_density", &format!("{}\n", density * 100.0))
 }
 
 fn load_tree_density() -> f32 {
@@ -1162,7 +1169,7 @@ fn load_tree_density() -> f32 {
 }
 
 fn save_tree_density(density: f32) -> std::io::Result<()> {
-    write_settings_section("legacy_tree_density", &format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_tree_density", &format!("{}\n", density * 100.0))
 }
 
 fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
@@ -1171,7 +1178,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
     let mut stones = [0.0, 0.0, 0.0, old_stone, 0.0];
     let mut trees = [old_tree; 5];
     if let Ok(contents) = read_settings_section("biome_natural_density") {
-        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        let values: Vec<f32> = parse_settings_values(&contents);
         for i in 0..5 {
             if let Some(v) = values.get(i).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { stones[i] = v; }
             if let Some(v) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { trees[i] = v; }
@@ -1183,7 +1190,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
 fn save_biome_natural_densities(stones: &[f32; 5], trees: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in stones.iter().chain(trees.iter()) {
-        contents.push_str(&format!("{value:.4}\n"));
+        contents.push_str(&format!("{value}\n"));
     }
     write_settings_section("biome_natural_density", &contents)
 }
@@ -1192,7 +1199,7 @@ fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
     let mut sizes = [1.0; 5];
     let mut frequencies = [1.0; 5];
     if let Ok(contents) = read_settings_section("biome_rock") {
-        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        let values: Vec<f32> = parse_settings_values(&contents);
         for i in 0..5 {
             if let Some(value) = values.get(i).copied().filter(|v| v.is_finite() && (0.1..=5.0).contains(v)) { sizes[i] = value; }
             if let Some(value) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=3.0).contains(v)) { frequencies[i] = value; }
@@ -1204,7 +1211,7 @@ fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
 fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in sizes.iter().chain(frequencies.iter()) {
-        contents.push_str(&format!("{value:.3}\n"));
+        contents.push_str(&format!("{value}\n"));
     }
     write_settings_section("biome_rock", &contents)
 }
@@ -1213,23 +1220,29 @@ fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormati
     let fallback = BiomeFormationSettings::from_generation(settings);
     let mut result = [fallback; 5];
     let Ok(contents) = read_settings_section("biome_formations") else { return result; };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() != 45 || values.iter().any(|value| !value.is_finite()) { return result; }
+    let values: Vec<f32> = parse_settings_values(&contents);
     for i in 0..5 {
         let base = i * 9;
-        let v = &values[base..base + 9];
-        if !(0.1..=5.0).contains(&v[0]) || !(0.1..=5.0).contains(&v[1])
-            || !(0.0..=1.0).contains(&v[2]) || !(0.0..=5.0).contains(&v[3])
-            || !(0.0..=1.0).contains(&v[4]) || !(0.01..=2.0).contains(&v[5])
-            || !(0.0..=3.0).contains(&v[6]) || !(0.0..=3.0).contains(&v[7])
-            || (v[8] != 0.0 && v[8] != 1.0) {
-            return [fallback; 5];
-        }
+        let read = |offset: usize, default: f32, valid: fn(f32) -> bool| {
+            match values.get(base + offset).copied() {
+                Some(v) if v.is_finite() && valid(v) => v,
+                Some(_) => {
+                    eprintln!("Parametro invalido em biome_formations: bioma {i}, campo {offset}; usando valor padrao deste campo.");
+                    default
+                }
+                None => default,
+            }
+        };
         result[i] = BiomeFormationSettings {
-            mountain_size: v[0], mountain_spacing: v[1], small_group_frequency: v[2],
-            irregularity: v[3], regional_concentration: v[4], detail: v[5],
-            large_group_frequency: v[6], medium_group_frequency: v[7],
-            fill_mountain_holes: v[8] >= 0.5,
+            mountain_size: read(0, fallback.mountain_size, |v| (0.1..=5.0).contains(&v)),
+            mountain_spacing: read(1, fallback.mountain_spacing, |v| (0.1..=5.0).contains(&v)),
+            small_group_frequency: read(2, fallback.small_group_frequency, |v| (0.0..=1.0).contains(&v)),
+            irregularity: read(3, fallback.irregularity, |v| (0.0..=5.0).contains(&v)),
+            regional_concentration: read(4, fallback.regional_concentration, |v| (0.0..=1.0).contains(&v)),
+            detail: read(5, fallback.detail, |v| (0.01..=2.0).contains(&v)),
+            large_group_frequency: read(6, fallback.large_group_frequency, |v| (0.0..=3.0).contains(&v)),
+            medium_group_frequency: read(7, fallback.medium_group_frequency, |v| (0.0..=3.0).contains(&v)),
+            fill_mountain_holes: read(8, if fallback.fill_mountain_holes { 1.0 } else { 0.0 }, |v| v == 0.0 || v == 1.0) == 1.0,
         };
     }
     result
@@ -1241,7 +1254,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
         for value in [f.mountain_size, f.mountain_spacing, f.small_group_frequency,
             f.irregularity, f.regional_concentration, f.detail, f.large_group_frequency,
             f.medium_group_frequency, if f.fill_mountain_holes { 1.0 } else { 0.0 }] {
-            contents.push_str(&format!("{value:.4}\n"));
+            contents.push_str(&format!("{value}\n"));
         }
     }
     write_settings_section("biome_formations", &contents)
@@ -1413,7 +1426,7 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
                     "Quantidade de grupos pequenos", "Irregularidade",
                     "Intensidade da concentração regional", "Detalhamento das formações",
                     "Quantidade de grupos grandes", "Quantidade de grupos médios",
-                    "Preencher buracos nas montanhas", "Quantidade de pedras", "Quantidade de árvores"];
+                    "Preencher buracos nas montanhas", "Chance de pedra isolada (%)", "Chance de árvore (%)"];
                 let descriptions = ["Escala das formações (0.1 a 5).",
                     "Distância entre regiões de concentração (0.1 a 5).",
                     "Frequência de agrupamentos pequenos (0 a 1).",
@@ -1423,8 +1436,8 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
                     "Frequência das grandes formações (0 a 3).",
                     "Frequência das formações médias (0 a 3).",
                     "1 preenche cavidades cercadas; 0 mantém os buracos.",
-                    "Quantidade de pedras isoladas neste bioma (0 a 100%).",
-                    "Quantidade de árvores neste bioma (0 a 100%)."];
+                    "Chance por celula candidata, antes do espacamento e colisoes (0 a 100%).",
+                    "Chance por posicao candidata, antes das colisoes (0 a 100%)."];
                 let index = if row == 9 { base + 9 } else if row == 10 { base + 10 } else { base + row };
                 (index, labels[row], descriptions[row])
             };
