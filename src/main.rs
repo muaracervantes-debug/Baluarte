@@ -859,9 +859,12 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     // montanhas realmente diminuíssem. A faixa maior mantém esse controle útil.
     let broad_scale = (settings.broad * 0.22 / formation.mountain_size.max(0.1)).clamp(0.003, 0.36);
     let detail_scale = (formation.detail * 0.65).clamp(0.025, 0.65);
-    let large_scale = broad_scale * (0.5 + formation.large_group_frequency * 0.5);
+    // As escalas espaciais definem exclusivamente o tamanho das categorias.
+    // Os parâmetros de frequência alteram apenas a chance de cada campo
+    // ultrapassar o limiar, sem modificar a dimensão das formações.
+    let large_scale = broad_scale;
     let broad = value_noise(wx * large_scale, wy * large_scale);
-    let medium_scale = broad_scale * 2.8 * (0.5 + formation.medium_group_frequency * 0.5);
+    let medium_scale = broad_scale * 2.8;
     let medium = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
 
@@ -881,16 +884,19 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
         settings.island_threshold + (0.5 - concentration) * formation.regional_concentration
     ).clamp(0.48, 0.88);
 
-    let small_group_adjustment = (0.35 - formation.small_group_frequency) * 0.12;
-    let biome_threshold = (regional_threshold + small_group_adjustment).clamp(0.30, 0.97);
+    // Frequência maior reduz o limiar efetivo daquela categoria e aumenta
+    // sua ocorrência. Os deslocamentos não alteram as escalas nem o tamanho.
+    let large_presence = broad + (formation.large_group_frequency - 1.0) * 0.08;
+    let medium_presence = medium + (formation.medium_group_frequency - 1.0) * 0.08;
+    let small_presence = detail + (formation.small_group_frequency - 0.35) * 0.12;
 
     // A escala ampla define as massas; escalas menores recortam e variam
     // as bordas sem transformar tudo em pequenos círculos.
     let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
-    let terrain = broad * (settings.broad_weight / weight_sum)
-        + medium * (settings.medium_weight / weight_sum)
-        + detail * (settings.detail_weight / weight_sum);
-    terrain >= biome_threshold
+    let terrain = large_presence * (settings.broad_weight / weight_sum)
+        + medium_presence * (settings.medium_weight / weight_sum)
+        + small_presence * (settings.detail_weight / weight_sum);
+    terrain >= regional_threshold
 }
 
 // Uma etapa determinística de autômato celular remove pontos isolados,
@@ -915,7 +921,7 @@ fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[B
     // Regra de maioria suaviza o campo em escala de uma célula.
     // Em empate, preserva o estado original para evitar expansão excessiva.
     let formation = blend_biome_formations(sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID), formations);
-    let required_neighbors = settings.cellular_neighbors + formation.small_group_frequency * 2.0;
+    let required_neighbors = settings.cellular_neighbors;
     (neighbors as f32) >= required_neighbors ||
         ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings, formations))
 }
@@ -1493,8 +1499,7 @@ fn generate_chunk(
                 sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
                 biome_formations,
             );
-            let required = (settings.cellular_neighbors
-                + formation.small_group_frequency * 2.0).clamp(3.5, 8.5);
+            let required = settings.cellular_neighbors.clamp(3.5, 8.5);
             let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
             let connected = (neighbors as f32) >= required
                 || ((neighbors as f32) >= required - 1.0 && original);
