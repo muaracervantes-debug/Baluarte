@@ -67,3 +67,11 @@ Os itens acima descrevem o destino da refatoração, não significam que todos o
 5. Manter a composição visual separada da decisão de geração dos elementos.
 6. Preservar o sistema atual de chunks, workers, cache, LOD e renderização.
 7. Evitar introduzir camadas ambientais ou parâmetros que não façam parte do escopo do projeto.
+
+## Regras dos parâmetros (revisão em andamento)
+
+- Probabilidades no menu: 0 a 100%, armazenadas internamente como frações quando aplicável. Zero nunca gera; 100% aceita toda oportunidade válida.
+- Outros valores: sem máximos arbitrários, respeitando restrições matemáticas e de desempenho explícitas.
+- Nenhum multiplicador exclusivo de bioma ou categoria; pequena, média e grande serão identificadores, não escalas implícitas.
+- Árvores e pedras isoladas já usam diretamente a probabilidade do bioma dominante da posição, sem multiplicadores ou mistura com biomas vizinhos. A composição ainda resolve colisões e espaçamento.
+- Os limites e fórmulas anteriores das montanhas e da água ainda serão revisados separadamente.
