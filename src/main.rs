@@ -1696,7 +1696,7 @@ fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1706,7 +1706,7 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
     let input_x = content_x + 350.0;
     let input_w = (sw - input_x - 48.0).max(120.0);
     let button_y = sh - 62.0;
-    let list_top = 112.0;
+    let list_top = if *page == 4 { 174.0 } else { 112.0 };
     let list_bottom = button_y - 36.0;
     let list_height = (list_bottom - list_top).max(80.0);
 
@@ -1732,7 +1732,7 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { 13 } else { 8 };
+    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 3 } else { 2 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1810,26 +1810,48 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
         }
     } else if *page == 4 {
         draw_text("Biomas", content_x, 58.0, 30.0, WHITE);
-        draw_text("Ajuste os biomas e as formações rochosas individualmente.", content_x, 88.0, 17.0, LIGHTGRAY);
-        let labels = [
-            ("Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
-            ("Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
-            ("Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
-            ("Tamanho das montanhas em Planícies", "Multiplicador do tamanho (0.1 a 5)."),
-            ("Frequência das montanhas em Planícies", "Densidade das formações (0 a 3; padrão 1)."),
-            ("Tamanho das montanhas em Regiões montanhosas", "Multiplicador do tamanho (0.1 a 5)."),
-            ("Frequência das montanhas em Regiões montanhosas", "Densidade das formações (0 a 3; padrão 1)."),
-            ("Tamanho das montanhas em Bosque", "Multiplicador do tamanho (0.1 a 5)."),
-            ("Frequência das montanhas em Bosque", "Densidade das formações (0 a 3; padrão 1)."),
-            ("Tamanho das montanhas em Campo de pedra", "Multiplicador do tamanho (0.1 a 5)."),
-            ("Frequência das montanhas em Campo de pedra", "Densidade das formações (0 a 3; padrão 1)."),
-            ("Tamanho das montanhas em Pântano", "Multiplicador do tamanho (0.1 a 5)."),
-            ("Frequência das montanhas em Pântano", "Densidade das formações (0 a 3; padrão 1)."),
-        ];
-        for (index, (label, description)) in labels.iter().enumerate() {
-            let field_index = 27 + index;
-            let y = list_top + index as f32 * row_height - *scroll;
-            if y < list_top || y + row_height > list_bottom { continue; }
+        draw_text("Selecione um bioma para visualizar e editar suas configurações.", content_x, 88.0, 17.0, LIGHTGRAY);
+
+        let tabs = ["Geral", "Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
+        let gap = 7.0;
+        let tab_width = ((sw - content_x - 42.0) - gap * 5.0) / 6.0;
+        for (i, label) in tabs.iter().enumerate() {
+            let rect = Rect::new(content_x + i as f32 * (tab_width + gap), 112.0, tab_width, 42.0);
+            let hover = rect.contains(vec2(mx, my));
+            draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+                if *biome_tab == i { Color::from_rgba(66, 83, 105, 255) }
+                else if hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0,
+                if *biome_tab == i { SKYBLUE } else { GRAY });
+            let font_size = if i == 2 || i == 4 { 15.0 } else { 17.0 };
+            let text_width = measure_text(label, None, font_size as u16, 1.0).width;
+            draw_text(label, rect.x + (rect.w - text_width) * 0.5, rect.y + 27.0, font_size, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) {
+                *biome_tab = i;
+                *scroll = 0.0;
+                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 2 };
+            }
+        }
+
+        let labels: Vec<(usize, &str, &str)> = if *biome_tab == 0 {
+            vec![
+                (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
+                (28, "Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
+                (29, "Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
+            ]
+        } else {
+            let names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
+            let i = *biome_tab - 1;
+            let base = 30 + i * 2;
+            vec![
+                (base, Box::leak(format!("Tamanho das montanhas em {}", names[i]).into_boxed_str()), "Multiplicador do tamanho (0.1 a 5)."),
+                (base + 1, Box::leak(format!("Frequência das montanhas em {}", names[i]).into_boxed_str()), "Densidade das formações (0 a 3; padrão 1)."),
+            ]
+        };
+        for (field_index, label, description) in labels {
+            let row = if *biome_tab == 0 { field_index - 27 } else { field_index - (30 + (*biome_tab - 1) * 2) };
+            let y = list_top + row as f32 * row_height - *scroll;
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(label, content_x, y + 19.0, 19.0, WHITE);
             draw_text(description, content_x, y + 43.0, 14.0, GRAY);
@@ -2064,6 +2086,7 @@ async fn main() {
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
     let mut menu_scroll = 0.0f32;
+    let mut biome_tab = 0usize;
     let mut menu_status = String::new();
 
     loop {
@@ -2198,7 +2221,7 @@ async fn main() {
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
