@@ -1541,46 +1541,24 @@ fn generate_chunk(
             color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
         });
     }
-    // Árvores usam uma grade global de quatro células: a posição e a chance
-    // dependem apenas das coordenadas do mundo, mantendo bordas de chunks estáveis.
+    // O gerador de árvores cria candidatos sem consultar rochas ou água.
+    // A composição do chunk resolve as colisões depois, sem alterar os sorteios.
     let water_lookup: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
     let mut trees = Vec::new();
-    // Uma árvore a cada 8 células no máximo, reduzindo bastante a densidade
-    // e mantendo a grade global alinhada entre chunks.
-    let start_gx = (chunk_x * CHUNK_CELLS).div_euclid(8) * 8;
-    let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(8) * 8;
-    for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(8) {
-        for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(8) {
-            let seed = generation::seed_for(generation::GenerationSystem::Trees, gx, gy);
-            let jitter_x = (random01(seed) - 0.5) * ROCK_GRID * 1.2;
-            let jitter_z = (random01(seed.wrapping_add(1)) - 0.5) * ROCK_GRID * 1.2;
-            let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
-            let z = (gy as f32 + 0.5) * ROCK_GRID + jitter_z;
-            let biome = sample_biome_weights(x, z);
-            let chance = biome.as_array().iter().enumerate().map(|(i, weight)| {
-                let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
-                let base_chance = match kind {
-                    Biome::Woodland => 0.28,
-                    Biome::Swamp => 0.20,
-                    Biome::Plains | Biome::Mountainous => 0.001,
-                    Biome::Stonefield => 0.002,
-                };
-                weight * base_chance * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
-            }).sum::<f32>();
-            let local_x = gx - chunk_x * CHUNK_CELLS + 1;
-            let local_y = gy - chunk_y * CHUNK_CELLS + 1;
-            let mut blocked = false;
-            for oy in -1..=1 {
-                for ox in -1..=1 {
-                    let index = ((local_y + oy) as usize) * MASK_WIDTH + (local_x + ox) as usize;
-                    if rock_mask[index] { blocked = true; }
-                }
+    let tree_candidates = generation::trees::candidates_for_chunk(
+        chunk_x, chunk_y, CHUNK_CELLS, ROCK_GRID, random01,
+    );
+    for (gx, gy, x, z, scale) in tree_candidates {
+        let local_x = gx - chunk_x * CHUNK_CELLS + 1;
+        let local_y = gy - chunk_y * CHUNK_CELLS + 1;
+        let mut blocked = false;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let index = ((local_y + oy) as usize) * MASK_WIDTH + (local_x + ox) as usize;
+                if rock_mask[index] { blocked = true; }
             }
-            if blocked || water_lookup.contains(&(gx, gy))
-                || random01(seed.wrapping_add(2)) >= chance {
-                continue;
-            }
-            let scale = 0.82 + random01(seed.wrapping_add(3)) * 0.42;
+        }
+        if !blocked && !water_lookup.contains(&(gx, gy)) {
             trees.push((x, z, scale));
         }
     }
