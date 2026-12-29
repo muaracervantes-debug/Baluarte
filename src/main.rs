@@ -874,6 +874,14 @@ fn value_noise(x: f32, y: f32) -> f32 {
 
 // Campo-base multiescala: as massas rochosas emergem do terreno,
 // em vez de serem posicionadas como montanhas individuais.
+// Gera formações como agrupamentos inteiros posicionados numa malha global
+// determinística. A categoria é sorteada uma vez por agrupamento, nunca por célula.
+fn mountain_group_seed(gx: i32, gy: i32) -> u32 {
+    (gx as u32).wrapping_mul(0x9E3779B9)
+        ^ (gy as u32).wrapping_mul(0x85EBCA6B)
+        ^ 0x6D2B79F5
+}
+
 fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
     let x = gx as f32;
     let y = gy as f32;
@@ -884,53 +892,81 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     let medium_weight = if formation.medium_mountain_size > 0.0 { formation.medium_group_frequency.max(0.0) } else { 0.0 };
     let small_weight = if formation.small_mountain_size > 0.0 { formation.small_group_frequency.max(0.0) } else { 0.0 };
     let total_frequency = large_weight + medium_weight + small_weight;
+    let occupancy = (formation.mountain_occupancy / 100.0).clamp(0.0, 1.0);
 
-    if formation.mountain_occupancy <= 0.0 || total_frequency <= 0.0 { return false; }
-    if formation.mountain_occupancy >= 100.0 { return true; }
+    if occupancy <= 0.0 || total_frequency <= 0.0 { return false; }
+    if occupancy >= 1.0 { return true; }
 
-    let warp_amount = settings.warp_amount * formation.irregularity;
-    let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
-    let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
-    let wx = x + warp_x;
-    let wy = y + warp_y;
+    // A área média considera a proporção de cada categoria pelo quadrado
+    // do tamanho. Assim, a distância entre centros acompanha a ocupação pedida.
+    let mean_size_squared = (
+        large_weight * formation.large_mountain_size.powi(2)
+        + medium_weight * formation.medium_mountain_size.powi(2)
+        + small_weight * formation.small_mountain_size.powi(2)
+    ) / total_frequency;
+    if mean_size_squared <= 0.0 { return false; }
 
-    // Cada tipo possui seu próprio campo espacial: o tamanho controla
-    // exclusivamente a escala da formação correspondente.
-    let large_scale = 1.0 / formation.large_mountain_size.max(0.001);
-    let medium_scale = 1.0 / formation.medium_mountain_size.max(0.001);
-    let small_scale = 1.0 / formation.small_mountain_size.max(0.001);
-    let large_field = value_noise(wx * large_scale, wy * large_scale);
-    let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
-    let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
+    let mean_group_area = std::f32::consts::PI * mean_size_squared * 0.25;
+    let spacing = (mean_group_area / -(-occupancy).ln_1p()).sqrt().max(1.0);
 
-    // Classifica por frequência acumulada. A escala local mistura categorias
-    // pelo mapa sem criar grandes regiões exclusivas. Quantis compensam a
-    // distribuição concentrada de value_noise, evitando distorcer percentuais.
-    let category_noise = value_noise(wx * 0.65 + 137.4, wy * 0.65 - 83.2);
-    let large_cutoff = 0.5 + 0.15 * normal_quantile(large_weight / total_frequency);
-    let medium_cutoff = 0.5 + 0.15 * normal_quantile((large_weight + medium_weight) / total_frequency);
-    let selected_field = if category_noise < large_cutoff {
-        large_field
-    } else if category_noise < medium_cutoff {
-        medium_field
-    } else {
-        small_field
-    };
+    // Cada ponto da malha recebe uma categoria e uma posição estáveis.
+    // Os deslocamentos são limitados para evitar lacunas e sobreposições excessivas.
+    let base_ix = (x / spacing).floor() as i32;
+    let base_iy = (y / spacing).floor() as i32;
+    let max_size = formation.large_mountain_size
+        .max(formation.medium_mountain_size)
+        .max(formation.small_mountain_size);
+    let reach = ((max_size * 0.5 + spacing * 0.2) / spacing).ceil() as i32 + 1;
+    let reach = reach.clamp(1, 8);
 
-    // O detalhamento afeta apenas levemente o contorno, sem mudar a escala.
-    let detail_noise = value_noise(wx * 0.65 - 7.3, wy * 0.65 + 51.9);
-    let detail_strength = (formation.detail / 2.0).clamp(0.0, 1.0) * 0.015;
-    let selected_field = selected_field + (detail_noise - 0.5) * detail_strength;
+    let mut inside_any_group = false;
+    for iy in (base_iy - reach)..=(base_iy + reach) {
+        for ix in (base_ix - reach)..=(base_ix + reach) {
+            let seed = mountain_group_seed(ix, iy);
+            let category_roll = random01(seed.wrapping_add(1)) * total_frequency;
 
-    // Converte ocupação em limiar aproximado da distribuição real do ruído.
-    // 1 - ocupação assumia ruído uniforme e reduzia demais a cobertura.
-    let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
-    let concentration = value_noise(x * region_scale + 137.4, y * region_scale - 83.2);
-    let target_occupancy = (formation.mountain_occupancy / 100.0).clamp(0.001, 0.999);
-    let regional_adjustment = (0.5 - concentration) * formation.regional_concentration * 0.15;
-    let threshold = (0.5 + 0.15 * normal_quantile(1.0 - target_occupancy) + regional_adjustment)
-        .clamp(0.0, 1.0);
-    selected_field >= threshold
+            let (size, category_offset) = if category_roll < large_weight {
+                (formation.large_mountain_size, 11.7)
+            } else if category_roll < large_weight + medium_weight {
+                (formation.medium_mountain_size, 47.3)
+            } else {
+                (formation.small_mountain_size, 83.9)
+            };
+            if size <= 0.0 { continue; }
+
+            let jitter_limit = spacing * 0.18;
+            let center_x = (ix as f32 + 0.5) * spacing
+                + (random01(seed.wrapping_add(2)) - 0.5) * 2.0 * jitter_limit;
+            let center_y = (iy as f32 + 0.5) * spacing
+                + (random01(seed.wrapping_add(3)) - 0.5) * 2.0 * jitter_limit;
+
+            // Irregularidade desloca levemente o centro; detalhamento e ruído
+            // alteram somente o contorno, nunca criam furos no interior.
+            let center_warp = settings.warp_amount * formation.irregularity * 0.015;
+            let warped_x = center_x + (value_noise(center_x * 0.08 + 17.2, center_y * 0.08 - 8.4) - 0.5) * center_warp;
+            let warped_y = center_y + (value_noise(center_x * 0.08 - 31.7, center_y * 0.08 + 12.6) - 0.5) * center_warp;
+
+            let dx = x - warped_x;
+            let dy = y - warped_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let radius = size * 0.5;
+            let edge_noise = value_noise(
+                x * 0.22 + category_offset,
+                y * 0.22 - category_offset * 0.7,
+            );
+            let edge_strength = (0.08 + formation.irregularity * 0.16
+                + (formation.detail / 2.0).clamp(0.0, 1.0) * 0.08).clamp(0.0, 0.32);
+            let varied_radius = radius * (1.0 + (edge_noise - 0.5) * 2.0 * edge_strength);
+
+            if distance <= varied_radius {
+                inside_any_group = true;
+                break;
+            }
+        }
+        if inside_any_group { break; }
+    }
+
+    inside_any_group
 }
 
 // Uma etapa determinística de autômato celular remove pontos isolados,
@@ -1511,6 +1547,8 @@ fn generate_chunk(
         }
     }
 
+    // Preserva a máscara das formações: o filtro de maioria anterior
+    // apagava bordas e grupos pequenos, fragmentando as montanhas.
     let mut rock_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
     for my in 0..MASK_WIDTH {
         for mx in 0..MASK_WIDTH {
@@ -1519,21 +1557,7 @@ fn generate_chunk(
             let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
             let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
             if nx * nx + ny * ny < 8.0 * 8.0 { continue; }
-
-            let mut neighbors = 0;
-            for oy in 0..3 {
-                for ox in 0..3 {
-                    if base_mask[(my + oy) * BASE_WIDTH + mx + ox] {
-                        neighbors += 1;
-                    }
-                }
-            }
-            // Filtro menos agressivo preserva categorias menos frequentes.
-            let required = (settings.cellular_neighbors - 1.5).clamp(2.5, 7.0);
-            let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
-            let connected = (neighbors as f32) >= required
-                || ((neighbors as f32) >= required - 1.0 && original);
-            rock_mask[my * MASK_WIDTH + mx] = connected;
+            rock_mask[my * MASK_WIDTH + mx] = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
         }
     }
 
