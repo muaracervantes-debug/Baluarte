@@ -869,7 +869,9 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
 
     let large_scale = (settings.broad * 0.22 / formation.large_mountain_size.max(0.001)).clamp(0.003, 0.36);
     let medium_scale = (settings.broad * 0.22 / formation.medium_mountain_size.max(0.001) * 2.8).clamp(0.003, 0.65);
-    let small_scale = (formation.detail * 0.65 / formation.small_mountain_size.max(0.001)).clamp(0.025, 0.65);
+    // O tamanho pequeno define a escala espacial; detalhamento não deve
+    // aumentar a frequência do campo nem perfurar o interior das montanhas.
+    let small_scale = (settings.broad * 0.22 / formation.small_mountain_size.max(0.001) * 2.8).clamp(0.003, 0.65);
     let large_field = value_noise(wx * large_scale, wy * large_scale);
     let medium_field = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let small_field = value_noise(wx * small_scale - 7.3, wy * small_scale + 51.9);
@@ -886,6 +888,13 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &
     } else {
         small_field
     };
+
+    // O detalhamento acrescenta apenas uma variação sutil no contorno.
+    // Em 0.01 seu efeito é praticamente nulo; valores maiores refinam a borda
+    // sem introduzir buracos ou dividir o interior das massas rochosas.
+    let detail_noise = value_noise(wx * 0.65 - 7.3, wy * 0.65 + 51.9);
+    let detail_strength = (formation.detail / 2.0).clamp(0.0, 1.0) * 0.08;
+    let selected_field = selected_field + (detail_noise - 0.5) * detail_strength;
 
     // A concentração regional continua controlando somente a distribuição
     // da ocupação, sem decidir qual tamanho de montanha aparece.
