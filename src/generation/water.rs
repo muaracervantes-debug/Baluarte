@@ -1,113 +1,63 @@
-//! Tipos e conversões de configuração dos sistemas de água.
-
-pub(crate) const WATER_REGION_CELLS: f32 = 128.0;
-
+//! Configurações independentes de rios e lagos. Dimensões em células do mundo.
 #[derive(Clone, Copy)]
 pub(crate) struct WaterSettings {
     pub(crate) lake_rarity: f32,
     pub(crate) river_rarity: f32,
     pub(crate) river_width: f32,
     pub(crate) river_length: f32,
-    pub(crate) distance: f32,
+    pub(crate) lake_distance: f32,
     pub(crate) river_sinuosity: f32,
     pub(crate) lake_size: f32,
     pub(crate) lake_sinuosity: f32,
+    pub(crate) river_distance: f32,
 }
-
 impl Default for WaterSettings {
     fn default() -> Self {
-        Self {
-            lake_rarity: 0.24,
-            river_rarity: 0.19,
-            river_width: 1.0,
-            river_length: 1.0,
-            distance: 1.0,
-            river_sinuosity: 1.0,
-            lake_size: 1.0,
-            lake_sinuosity: 1.0,
-        }
+        Self { lake_rarity: 24.0, river_rarity: 19.0, river_width: 3.4,
+            river_length: 270.0, lake_distance: 128.0, river_sinuosity: 1.0,
+            lake_size: 30.0, lake_sinuosity: 1.0, river_distance: 128.0 }
     }
 }
-
 pub(crate) fn water_settings_section(index: usize) -> &'static str {
     ["water_plains", "water_mountainous", "water_woodland", "water_stonefield", "water_swamp"][index]
 }
-
-pub(crate) fn water_values(settings: WaterSettings) -> [f32; 8] {
-    [
-        settings.lake_rarity,
-        settings.river_rarity,
-        settings.river_width,
-        settings.river_length,
-        settings.distance,
-        settings.river_sinuosity,
-        settings.lake_size,
-        settings.lake_sinuosity,
-    ]
+pub(crate) fn water_values(s: WaterSettings) -> [f32; 9] {
+    [s.lake_rarity,s.river_rarity,s.river_width,s.river_length,s.lake_distance,
+     s.river_sinuosity,s.lake_size,s.lake_sinuosity,s.river_distance]
 }
-
-pub(crate) fn water_settings_from_values(values: [f32; 8]) -> WaterSettings {
-    WaterSettings {
-        lake_rarity: values[0],
-        river_rarity: values[1],
-        river_width: values[2],
-        river_length: values[3],
-        distance: values[4],
-        river_sinuosity: values[5],
-        lake_size: values[6],
-        lake_sinuosity: values[7],
+pub(crate) fn water_settings_from_values(v: [f32; 9]) -> WaterSettings {
+    WaterSettings { lake_rarity:v[0],river_rarity:v[1],river_width:v[2],
+        river_length:v[3],lake_distance:v[4],river_sinuosity:v[5],lake_size:v[6],
+        lake_sinuosity:v[7],river_distance:v[8] }
+}
+pub(crate) fn valid_water_settings(s: WaterSettings) -> bool {
+    let v = water_values(s);
+    if !v.iter().all(|x| x.is_finite() && *x >= 0.0) || v[0]>100.0 || v[1]>100.0
+        || s.lake_distance < 1.0 || s.river_distance < 1.0 { return false; }
+    // Limita trabalho por chunk, não o valor absoluto de uma dimensão.
+    let lake_reach = s.lake_size * 0.5 * (1.0 + s.lake_sinuosity * 0.34);
+    let river_reach = s.river_length + s.river_width * 0.5 + 24.4 * s.river_sinuosity;
+    let budget = |reach: f32, distance: f32| {
+        let side = (crate::CHUNK_CELLS as f32 / distance).ceil() + 2.0 * (reach / distance).ceil() + 5.0;
+        side * side <= 4096.0
+    };
+    (s.lake_rarity == 0.0 || s.lake_size == 0.0 || budget(lake_reach,s.lake_distance))
+        && (s.river_rarity == 0.0 || s.river_width == 0.0 || s.river_length == 0.0 || budget(river_reach,s.river_distance))
+}
+pub(super) fn water_region_seed(rx:i32,ry:i32)->u32 {
+    super::seed_for(super::GenerationSystem::WaterRegions,rx,ry)
+}
+pub(super) fn belongs_to_biome(point: macroquad::prelude::Vec2, index: usize) -> bool {
+    crate::biomes::sample_biome_weights(point.x * crate::ROCK_GRID, point.y * crate::ROCK_GRID).dominant() as usize == index
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn settings_round_trip_and_independent_distances() {
+        let mut s = WaterSettings::default();
+        s.lake_distance = 400.0; s.river_distance = 800.0;
+        assert!(valid_water_settings(s));
+        assert_eq!(water_values(water_settings_from_values(water_values(s))),water_values(s));
     }
 }
-
-use macroquad::prelude::*;
-use crate::ROCK_GRID;
-use crate::biomes::{sample_biome_weights, Biome};
-pub(super) fn water_region_seed(rx: i32, ry: i32) -> u32 {
-    super::seed_for(super::GenerationSystem::WaterRegions, rx, ry)
-}
-
-// Calcula a influência média dos biomas em vários pontos da região. Isso evita
-// que uma única amostra no centro determine a distribuição de água de toda a área.
-pub(super) fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_rivers: bool, biome_index: usize) -> f32 {
-    let region_size = WATER_REGION_CELLS * settings.distance;
-    let origin = vec2(rx as f32 * region_size, ry as f32 * region_size);
-    let offsets = [-0.35_f32, 0.0, 0.35];
-    let mut total = 0.0;
-    for oy in offsets {
-        for ox in offsets {
-            let point = origin + vec2(region_size * (0.5 + ox), region_size * (0.5 + oy));
-            let biome = sample_biome_weights(point.x * ROCK_GRID, point.y * ROCK_GRID);
-            let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][biome_index];
-            let preference = if for_rivers {
-                [0.35, 0.90, 1.15, 0.45, 1.80][biome_index]
-            } else {
-                [0.12, 0.55, 0.70, 0.45, 1.80][biome_index]
-            };
-            total += biome.get(kind) * preference;
-        }
-    }
-    total / 9.0
-}
-
-// Ajuste local suave: cursos d'água ficam mais largos em pântanos e mais
-// estreitos em planícies/campos de pedra, sem serem interrompidos nas bordas.
-pub(super) fn local_water_shape_scale(gx: i32, gy: i32, for_rivers: bool) -> f32 {
-    let biome = sample_biome_weights(
-        (gx as f32 + 0.5) * ROCK_GRID,
-        (gy as f32 + 0.5) * ROCK_GRID,
-    );
-    if for_rivers {
-        0.55 * biome.get(Biome::Plains)
-            + 0.90 * biome.get(Biome::Mountainous)
-            + 1.05 * biome.get(Biome::Woodland)
-            + 0.65 * biome.get(Biome::Stonefield)
-            + 1.35 * biome.get(Biome::Swamp)
-    } else {
-        0.45 * biome.get(Biome::Plains)
-            + 0.70 * biome.get(Biome::Mountainous)
-            + 0.85 * biome.get(Biome::Woodland)
-            + 0.70 * biome.get(Biome::Stonefield)
-            + 1.45 * biome.get(Biome::Swamp)
-    }
-}
-
