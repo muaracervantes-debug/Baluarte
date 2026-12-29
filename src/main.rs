@@ -925,10 +925,10 @@ const WATER_REGION_CELLS: f32 = 128.0;
 #[derive(Clone, Copy)]
 struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
 impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
-fn load_water_settings()->WaterSettings {
- let Ok(c)=read_settings_section("water") else { return WaterSettings::default(); };
+fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->WaterSettings {
+ let Ok(c)=read_settings_section(section) else { return fallback; };
  let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
- let d=WaterSettings::default();
+ let d=fallback;
  if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
   return WaterSettings {
    lake_rarity:v[0],river_rarity:v[1],
@@ -947,10 +947,13 @@ fn load_water_settings()->WaterSettings {
    river_sinuosity:v[5],lake_size:d.lake_size,lake_sinuosity:d.lake_sinuosity,
   };
  }
- WaterSettings::default()
+ fallback
 }
-
-fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { write_settings_section("water",&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
+fn load_water_settings()->WaterSettings { load_water_settings_from_section("water", WaterSettings::default()) }
+fn save_water_settings_section(section:&str,v:&WaterSettings)->std::io::Result<()> { write_settings_section(section,&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
+fn water_settings_section(i:usize)->&'static str { ["water_plains","water_mountainous","water_woodland","water_stonefield","water_swamp"][i] }
+fn water_values(v:WaterSettings)->[f32;8] { [v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity] }
+fn water_settings_from_values(v:[f32;8])->WaterSettings { WaterSettings { lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7] } }
 
 #[derive(Clone, Copy)]
 struct RiverRoute {
@@ -1898,7 +1901,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1908,7 +1911,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
     let input_x = content_x + 350.0;
     let input_w = (sw - input_x - 48.0).max(120.0);
     let button_y = sh - 62.0;
-    let list_top = if *page == 4 || *page == 3 { 174.0 } else { 112.0 };
+    let list_top = if *page == 4 || *page == 3 || *page == 2 { 174.0 } else { 112.0 };
     let list_bottom = button_y - 36.0;
     let list_height = (list_bottom - list_top).max(80.0);
 
@@ -1917,7 +1920,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Biomas")].iter().enumerate() {
+    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra")].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == *page_id;
         let hover = rect.contains(vec2(mx, my));
@@ -1928,7 +1931,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>19,4=>27,_=>0};
+            *focused=match *page_id{1=>4,2=>if *water_tab==0 {19} else {85+(*water_tab-1)*8},4=>27,_=>0};
             *scroll = 0.0;
         }
     }
@@ -2001,17 +2004,28 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
         }
     } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
-        draw_text("Configure a frequência e as dimensões de rios e lagos.",content_x,88.0,17.0,LIGHTGRAY);
+        draw_text("Configure rios e lagos de forma independente em cada bioma.",content_x,88.0,17.0,LIGHTGRAY);
+        let tabs=["Geral","Planícies","Regiões montanhosas","Bosque","Campo de pedra","Pântano"];
+        let gap=7.0; let tab_width=((sw-content_x-42.0)-gap*5.0)/6.0;
+        for (i,label) in tabs.iter().enumerate() {
+            let rect=Rect::new(content_x+i as f32*(tab_width+gap),112.0,tab_width,42.0);
+            let hover=rect.contains(vec2(mx,my));
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *water_tab==i {Color::from_rgba(66,83,105,255)} else if hover {Color::from_rgba(55,61,72,255)} else {Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,if *water_tab==i {SKYBLUE}else{GRAY});
+            let fs=if i==2||i==4 {15.0}else{17.0}; let tw=measure_text(label,None,fs as u16,1.0).width;
+            draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,fs,WHITE);
+            if clicked&&rect.contains(vec2(mx,my)){*water_tab=i;*scroll=0.0;*focused=if i==0 {19}else{85+(i-1)*8};}
+        }
         let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
         let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
-        for i in 0..8 { let index=19+i; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+        for i in 0..8 { let index=if *water_tab==0 {19+i} else {85+(*water_tab-1)*8+i}; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
             draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
             let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
             if clicked&&rect.contains(vec2(mx,my)){*focused=index;}
         }
     } else if *page == 4 {
-        draw_text("Biomas", content_x, 58.0, 30.0, WHITE);
+        draw_text("Formação de pedra", content_x, 58.0, 30.0, WHITE);
         draw_text("Selecione um bioma para visualizar e editar suas configurações.", content_x, 88.0, 17.0, LIGHTGRAY);
 
         let tabs = ["Geral", "Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
@@ -2319,7 +2333,7 @@ async fn main() {
     let mut biome_formations = load_biome_formation_settings(&settings);
     let mut camera_settings=load_camera_settings();
     let initial_water_settings=load_water_settings();
-    let mut water_settings=[initial_water_settings; 5];
+    let mut water_settings=std::array::from_fn(|i| load_water_settings_from_section(water_settings_section(i), initial_water_settings));
     let mut biome_size = load_biome_size();
     set_biome_size(biome_size);
     let mut stone_density = load_scattered_stone_density();
@@ -2349,7 +2363,7 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
-    let mut draft_fields: [String; 85] = std::array::from_fn(|_| String::new());
+    let mut draft_fields: [String; 125] = std::array::from_fn(|_| String::new());
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -2374,6 +2388,7 @@ async fn main() {
         initial_water_settings.lake_size, initial_water_settings.lake_sinuosity].iter().enumerate() {
         draft_fields[19 + i] = value.to_string();
     }
+    for i in 0..5 { for (offset,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[85+i*8+offset]=value.to_string(); } }
     draft_fields[27] = load_biome_size().to_string();
     draft_fields[28] = (load_scattered_stone_density() * 100.0).to_string();
     draft_fields[29] = (load_tree_density() * 100.0).to_string();
@@ -2393,6 +2408,7 @@ async fn main() {
     let mut selected_page = 4usize;
     let mut menu_scroll = 0.0f32;
     let mut biome_tab = 0usize;
+    let mut water_tab = 0usize;
     let mut debug_tab = 0usize;
     let mut visualize_biomes = false;
     let mut visualize_natural_elements = true;
@@ -2532,7 +2548,7 @@ async fn main() {
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
@@ -2571,6 +2587,27 @@ async fn main() {
                                 }
                             } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
                         } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
+                    } else if selected_page == 2 {
+                        let base=if water_tab==0 {19} else {85+(water_tab-1)*8};
+                        let parsed: Option<[f32;8]>=(|| Some(std::array::from_fn(|i| draft_fields[base+i].parse::<f32>().unwrap_or(f32::NAN))))();
+                        if let Some(v)=parsed {
+                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[5]>=0.0&&v[6]>0.0&&v[7]>=0.0;
+                            if valid {
+                                let updated=water_settings_from_values(v);
+                                let section=if water_tab==0 {"water"} else {water_settings_section(water_tab-1)};
+                                match save_water_settings_section(section,&updated) {
+                                    Ok(())=>{
+                                        if water_tab>0 {water_settings[water_tab-1]=updated;}
+                                        generation_epoch=generation_epoch.wrapping_add(1);
+                                        generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                        in_progress_chunks.clear();chunks.clear();pending_chunks.clear();queued_chunks.clear();
+                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                                        menu_status="Configuracoes dos corpos d'agua salvas; mundo regenerado.".to_owned();
+                                    },
+                                    Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e),
+                                }
+                            } else {menu_status="Valores invalidos: raridades entre 0 e 1; dimensoes e distancia maiores que zero.".to_owned();}
+                        }
                     } else if selected_page == 4 {
                         let size = draft_fields[27].parse::<f32>().ok();
                         let rock_height = draft_fields[3].parse::<f32>().ok();
@@ -2759,16 +2796,20 @@ async fn main() {
                         }
                     } else if selected_page==2 {
                         let defaults=WaterSettings::default();
-                        match save_water_settings(&defaults){Ok(())=>{
-                            water_settings=[defaults; 5];
-                            draft_fields[19]=defaults.lake_rarity.to_string();draft_fields[20]=defaults.river_rarity.to_string();draft_fields[21]=defaults.river_width.to_string();
-                            draft_fields[22]=defaults.river_length.to_string();draft_fields[23]=defaults.distance.to_string();draft_fields[24]=defaults.river_sinuosity.to_string();draft_fields[25]=defaults.lake_size.to_string();draft_fields[26]=defaults.lake_sinuosity.to_string();
+                        let section=if water_tab==0 {"water"} else {water_settings_section(water_tab-1)};
+                        match save_water_settings_section(section,&defaults){Ok(())=>{
+                            if water_tab==0 {
+                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[19+offset]=value.to_string();}
+                            } else {
+                                water_settings[water_tab-1]=defaults;
+                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[85+(water_tab-1)*8+offset]=value.to_string();}
+                            }
                             generation_epoch=generation_epoch.wrapping_add(1);
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
                             update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
-                            menu_status="Valores padrao dos corpos d'agua restaurados.".to_owned();
+                            menu_status="Valores padrao da aba de corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
                         let defaults = CameraSettings::default();
