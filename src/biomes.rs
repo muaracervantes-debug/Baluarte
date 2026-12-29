@@ -216,20 +216,21 @@ pub fn sample_biome_weights(world_x: f32, world_y: f32) -> BiomeWeights {
     // Multiplicador maior reduz a frequência e amplia as regiões.
     let size = f32::from_bits(BIOME_SIZE_BITS.load(Ordering::Relaxed));
     let scale = 1.0 / size;
-    let warp_x = (value_noise(world_x * 0.00011 * scale + 17.2, world_y * 0.00011 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 520.0;
-    let warp_y = (value_noise(world_x * 0.00011 * scale - 31.7, world_y * 0.00011 * scale + 12.6, 0x5E6F7788) - 0.5) * 520.0;
+    let warp_x = (value_noise(world_x * 0.000065 * scale + 17.2, world_y * 0.000065 * scale - 8.4, 0x1A2B3C4D) - 0.5) * 620.0;
+    let warp_y = (value_noise(world_x * 0.000065 * scale - 31.7, world_y * 0.000065 * scale + 12.6, 0x5E6F7788) - 0.5) * 620.0;
     let x = world_x + warp_x;
     let y = world_y + warp_y;
 
-    // Cada característica combina duas escalas para evitar manchas uniformes.
-    let mountain_field = value_noise(x * 0.00020 * scale + 4.1, y * 0.00020 * scale - 9.7, 0xA341316C) * 0.72
-        + value_noise(x * 0.00043 * scale - 21.0, y * 0.00043 * scale + 6.2, 0xC8013EA4) * 0.28;
-    let moisture_field = value_noise(x * 0.00017 * scale - 42.0, y * 0.00017 * scale + 18.0, 0xAD90777D) * 0.75
-        + value_noise(x * 0.00036 * scale + 11.0, y * 0.00036 * scale + 33.0, 0x7E95761E) * 0.25;
-    let woodland_field = value_noise(x * 0.00024 * scale + 61.0, y * 0.00024 * scale - 27.0, 0xB5297A4D) * 0.70
-        + value_noise(x * 0.00049 * scale - 13.0, y * 0.00049 * scale - 54.0, 0xD3A2646C) * 0.30;
-    let stone_field = value_noise(x * 0.00029 * scale - 73.0, y * 0.00029 * scale + 39.0, 0x9E3779B9) * 0.68
-        + value_noise(x * 0.00058 * scale + 29.0, y * 0.00058 * scale + 14.0, 0x85EBCA6B) * 0.32;
+    // Cada bioma usa uma escala regional dominante e pouco detalhe secundario.
+    // Isso evita pequenas manchas isoladas dentro de regioes muito maiores.
+    let mountain_field = value_noise(x * 0.000105 * scale + 4.1, y * 0.000105 * scale - 9.7, 0xA341316C) * 0.88
+        + value_noise(x * 0.00022 * scale - 21.0, y * 0.00022 * scale + 6.2, 0xC8013EA4) * 0.12;
+    let moisture_field = value_noise(x * 0.00009 * scale - 42.0, y * 0.00009 * scale + 18.0, 0xAD90777D) * 0.88
+        + value_noise(x * 0.00019 * scale + 11.0, y * 0.00019 * scale + 33.0, 0x7E95761E) * 0.12;
+    let woodland_field = value_noise(x * 0.00012 * scale + 61.0, y * 0.00012 * scale - 27.0, 0xB5297A4D) * 0.88
+        + value_noise(x * 0.00024 * scale - 13.0, y * 0.00024 * scale - 54.0, 0xD3A2646C) * 0.12;
+    let stone_field = value_noise(x * 0.00014 * scale - 73.0, y * 0.00014 * scale + 39.0, 0x9E3779B9) * 0.88
+        + value_noise(x * 0.00028 * scale + 29.0, y * 0.00028 * scale + 14.0, 0x85EBCA6B) * 0.12;
 
     let mountain = remap_band(mountain_field, 0.43, 0.72);
     let moisture = remap_band(moisture_field, 0.38, 0.70);
