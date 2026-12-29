@@ -1,23 +1,21 @@
 //! Configurações compartilhadas das formações rochosas por bioma.
 
-use crate::biomes::BiomeWeights;
-
 #[derive(Clone, Copy)]
-pub(super) struct BiomeFormationSettings {
-    pub(super) mountain_size: f32,
-    pub(super) mountain_spacing: f32,
-    pub(super) small_group_frequency: f32,
-    pub(super) irregularity: f32,
-    pub(super) regional_concentration: f32,
-    pub(super) detail: f32,
-    pub(super) large_group_frequency: f32,
-    pub(super) medium_group_frequency: f32,
-    pub(super) fill_mountain_holes: bool,
+pub(crate) struct BiomeFormationSettings {
+    pub(crate) mountain_size: f32,
+    pub(crate) mountain_spacing: f32,
+    pub(crate) small_group_frequency: f32,
+    pub(crate) irregularity: f32,
+    pub(crate) regional_concentration: f32,
+    pub(crate) detail: f32,
+    pub(crate) large_group_frequency: f32,
+    pub(crate) medium_group_frequency: f32,
+    pub(crate) fill_mountain_holes: bool,
 }
 
 
-pub(super) fn blend_biome_formations(
-    weights: biomes::BiomeWeights,
+pub(crate) fn blend_biome_formations(
+    weights: crate::biomes::BiomeWeights,
     formations: &[BiomeFormationSettings; 5],
 ) -> BiomeFormationSettings {
     let w = weights.as_array();
