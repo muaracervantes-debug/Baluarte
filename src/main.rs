@@ -1901,7 +1901,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1937,7 +1937,7 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else if *page == 3 { if *debug_tab == 0 { 8 } else { 1 } } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -2120,12 +2120,13 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
         if *debug_tab == 0 {
             draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 166.0, 16.0, LIGHTGRAY);
             let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
-                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual"];
+                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual", "Grid"];
             let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
                 "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
                 "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
-                "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera."];
-            for i in 0..8 {
+                "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera.",
+                "Exibe uma grade 15x15 centralizada na tela ao pressionar Tab."];
+            for i in 0..9 {
                 let y = list_top + i as f32 * row_height - *scroll;
                 if y < list_top || y + row_height > list_bottom { continue; }
                 draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
@@ -2355,7 +2356,7 @@ async fn main() {
     let mut paused = false;
     let mut show_grid = false;
     let mut show_performance = false;
-    let mut debug_options = [true; 8];
+    let mut debug_options = [true; 9];
     let mut system_info = sysinfo::System::new();
     let mut gpu_counter = GpuUsageCounter::new();
     let mut gpu_usage = None;
@@ -2544,8 +2545,28 @@ async fn main() {
                 camera_center,
                 chunks.len(),
                 zoom,
-                &debug_options,
+                &<[bool; 8]>::try_from(&debug_options[..8]).expect("o painel usa oito indicadores"),
             );
+        }
+        if show_performance && debug_options[8] {
+            // Uma grade impar mantém uma célula exatamente no centro da tela.
+            let cell_size = 28.0_f32;
+            let grid_size = cell_size * 15.0;
+            let left = (screen_width() - grid_size) * 0.5;
+            let top = (screen_height() - grid_size) * 0.5;
+            draw_rectangle(left, top, grid_size, grid_size, Color::from_rgba(8, 12, 18, 105));
+            for i in 0..=15 {
+                let offset = i as f32 * cell_size;
+                let color = if i == 7 || i == 8 {
+                    Color::from_rgba(110, 190, 255, 210)
+                } else {
+                    Color::from_rgba(220, 230, 240, 125)
+                };
+                draw_line(left + offset, top, left + offset, top + grid_size, 1.0, color);
+                draw_line(left, top + offset, left + grid_size, top + offset, 1.0, color);
+            }
+            draw_rectangle_lines(left + 7.0 * cell_size, top + 7.0 * cell_size,
+                cell_size, cell_size, 2.0, SKYBLUE);
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
