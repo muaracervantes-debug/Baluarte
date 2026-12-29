@@ -18,6 +18,8 @@ Baluarte/
 │       │                    # rochosas por bioma
 │       ├── stones.rs        # Seleção determinística de pedras isoladas
 │       ├── trees.rs         # Geração de candidatos a árvores
+│       ├── lakes.rs         # Geração e geometria dos lagos
+│       ├── rivers.rs        # Geração independente das rotas dos rios
 │       └── water.rs         # Configurações e conversões dos sistemas de água
 ├── Cargo.toml               # Dependências e configuração do projeto Rust
 ├── README.md                # Visão geral e instruções do projeto
@@ -36,7 +38,8 @@ Baluarte/
 | Configurações de água | `src/generation/water.rs` | Define `WaterSettings`, valores padrão, mapeamento das seções por bioma e conversão dos parâmetros. |
 | Sementes dos geradores | `src/generation/mod.rs` | Mantém sementes determinísticas separadas por sistema. |
 | Geração e integração dos chunks | `src/main.rs` | Ainda concentra a orquestração dos geradores, a montagem dos dados dos chunks e a integração com o cache e os workers. |
-| Rios e lagos | `src/main.rs` | As rotinas de geração geométrica ainda estão neste arquivo; os dados de configuração já estão em `src/generation/water.rs`. |
+| Lagos | `src/generation/lakes.rs` | Gera lagos e testa sua ocupação. |
+| Rios | `src/generation/rivers.rs` | Gera rotas sem consultar lagos. A distância regional ainda é compartilhada nas configurações de água. |
 | Composição das árvores | `src/main.rs` | Aplica a máscara de ocupação de rochas e água aos candidatos gerados pelo módulo de árvores. |
 | Malhas e níveis de detalhe | `src/main.rs` | Construção das malhas e integração com a renderização ainda estão neste arquivo. |
 
