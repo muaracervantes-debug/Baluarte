@@ -3,7 +3,7 @@ mod biomes;
 mod generation;
 use generation::water::{water_settings_from_values, water_settings_section, water_values, WaterSettings, WATER_REGION_CELLS};
 use generation::rocks::{blend_biome_formations, BiomeFormationSettings};
-use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, set_biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
