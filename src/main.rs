@@ -267,8 +267,89 @@ impl Default for CameraSettings {
     }
 }
 
+const DEVELOPER_SETTINGS_FILE: &str = "developer_settings.cfg";
+
+// Cada categoria do menu do desenvolvedor fica em uma seção do mesmo arquivo.
+fn read_settings_section(section: &str) -> std::io::Result<String> {
+    let contents = std::fs::read_to_string(DEVELOPER_SETTINGS_FILE)?;
+    let mut inside_section = false;
+    let mut result = String::new();
+    for line in contents.lines() {
+        if line.starts_with('[') && line.ends_with(']') {
+            if inside_section { break; }
+            inside_section = &line[1..line.len() - 1] == section;
+        } else if inside_section {
+            result.push_str(line);
+            result.push('\n');
+        }
+    }
+    if inside_section { Ok(result) } else {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "Secao de configuracoes ausente"))
+    }
+}
+
+fn write_settings_section(section: &str, section_contents: &str) -> std::io::Result<()> {
+    let existing = std::fs::read_to_string(DEVELOPER_SETTINGS_FILE).unwrap_or_default();
+    let mut output = String::new();
+    let mut found = false;
+    let mut replacing = false;
+
+    for line in existing.lines() {
+        if line.starts_with('[') && line.ends_with(']') {
+            replacing = false;
+            if &line[1..line.len() - 1] == section {
+                if !found {
+                    output.push_str(&format!("[{section}]\\n"));
+                    output.push_str(section_contents.trim_end());
+                    output.push('\\n');
+                    found = true;
+                }
+                replacing = true;
+                continue;
+            }
+        }
+        if !replacing {
+            output.push_str(line);
+            output.push('\\n');
+        }
+    }
+
+    if !found {
+        if !output.is_empty() && !output.ends_with("\\n\\n") { output.push('\\n'); }
+        output.push_str(&format!("[{section}]\\n"));
+        output.push_str(section_contents.trim_end());
+        output.push('\\n');
+    }
+
+    std::fs::write(DEVELOPER_SETTINGS_FILE, output)
+}
+
+// Migra arquivos antigos sem sobrescrever valores já existentes no arquivo unificado.
+fn migrate_legacy_settings() -> std::io::Result<()> {
+    const LEGACY_FILES: [(&str, &str); 8] = [
+        ("generation_settings.cfg", "generation"),
+        ("water_settings.cfg", "water"),
+        ("biome_settings.cfg", "biomes"),
+        ("stone_density.cfg", "legacy_stone_density"),
+        ("tree_density.cfg", "legacy_tree_density"),
+        ("biome_natural_density.cfg", "biome_natural_density"),
+        ("biome_rock_settings.cfg", "biome_rock"),
+        ("biome_formation_settings.cfg", "biome_formations"),
+    ];
+
+    for (legacy_file, section) in LEGACY_FILES {
+        if let Ok(legacy_contents) = std::fs::read_to_string(legacy_file) {
+            if read_settings_section(section).is_err() {
+                write_settings_section(section, &legacy_contents)?;
+            }
+            std::fs::remove_file(legacy_file)?;
+        }
+    }
+    Ok(())
+}
+
 fn load_camera_settings() -> CameraSettings {
-    let Ok(contents) = std::fs::read_to_string("generation_settings.cfg") else {
+    let Ok(contents) = read_settings_section("generation") else {
         return CameraSettings::default();
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
@@ -306,7 +387,7 @@ impl Default for GenerationSettings {
 }
 
 fn load_generation_settings() -> GenerationSettings {
-    let Ok(contents) = std::fs::read_to_string("generation_settings.cfg") else {
+    let Ok(contents) = read_settings_section("generation") else {
         return GenerationSettings::default();
     };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
@@ -340,7 +421,7 @@ fn load_generation_settings() -> GenerationSettings {
 }
 
 fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std::io::Result<()> {
-    std::fs::write("generation_settings.cfg", format!(
+    write_settings_section("generation", &format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         settings.broad, settings.detail, settings.island_threshold, settings.rock_height,
         camera.move_speed, camera.min_zoom, camera.max_zoom, camera.zoom_step,
@@ -845,7 +926,7 @@ const WATER_REGION_CELLS: f32 = 128.0;
 struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
 impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
 fn load_water_settings()->WaterSettings {
- let Ok(c)=std::fs::read_to_string("water_settings.cfg") else { return WaterSettings::default(); };
+ let Ok(c)=read_settings_section("water") else { return WaterSettings::default(); };
  let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
  let d=WaterSettings::default();
  if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
@@ -869,7 +950,7 @@ fn load_water_settings()->WaterSettings {
  WaterSettings::default()
 }
 
-fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { std::fs::write("water_settings.cfg",format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
+fn save_water_settings(v:&WaterSettings)->std::io::Result<()> { write_settings_section("water",&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
 
 #[derive(Clone, Copy)]
 struct RiverRoute {
@@ -1711,18 +1792,18 @@ fn window_conf() -> Conf {
 
 
 fn load_biome_size() -> f32 {
-    std::fs::read_to_string("biome_settings.cfg").ok()
+    read_settings_section("biomes").ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(2.0)
 }
 
 fn save_biome_size(size: f32) -> std::io::Result<()> {
-    std::fs::write("biome_settings.cfg", format!("{size:.2}\n"))
+    write_settings_section("biomes", &format!("{size:.2}\n"))
 }
 
 fn load_scattered_stone_density() -> f32 {
-    std::fs::read_to_string("stone_density.cfg").ok()
+    read_settings_section("legacy_stone_density").ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
         .map(|value| value / 100.0)
@@ -1730,11 +1811,11 @@ fn load_scattered_stone_density() -> f32 {
 }
 
 fn save_scattered_stone_density(density: f32) -> std::io::Result<()> {
-    std::fs::write("stone_density.cfg", format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_stone_density", &format!("{:.1}\n", density * 100.0))
 }
 
 fn load_tree_density() -> f32 {
-    std::fs::read_to_string("tree_density.cfg").ok()
+    read_settings_section("legacy_tree_density").ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
         .filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
         .map(|value| value / 100.0)
@@ -1742,7 +1823,7 @@ fn load_tree_density() -> f32 {
 }
 
 fn save_tree_density(density: f32) -> std::io::Result<()> {
-    std::fs::write("tree_density.cfg", format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_tree_density", &format!("{:.1}\n", density * 100.0))
 }
 
 fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
@@ -1750,7 +1831,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
     let old_tree = load_tree_density();
     let mut stones = [0.0, 0.0, 0.0, old_stone, 0.0];
     let mut trees = [old_tree; 5];
-    if let Ok(contents) = std::fs::read_to_string("biome_natural_density.cfg") {
+    if let Ok(contents) = read_settings_section("biome_natural_density") {
         let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
         for i in 0..5 {
             if let Some(v) = values.get(i).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { stones[i] = v; }
@@ -1765,13 +1846,13 @@ fn save_biome_natural_densities(stones: &[f32; 5], trees: &[f32; 5]) -> std::io:
     for value in stones.iter().chain(trees.iter()) {
         contents.push_str(&format!("{value:.4}\n"));
     }
-    std::fs::write("biome_natural_density.cfg", contents)
+    write_settings_section("biome_natural_density", &contents)
 }
 
 fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
     let mut sizes = [1.0; 5];
     let mut frequencies = [1.0; 5];
-    if let Ok(contents) = std::fs::read_to_string("biome_rock_settings.cfg") {
+    if let Ok(contents) = read_settings_section("biome_rock") {
         let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
         for i in 0..5 {
             if let Some(value) = values.get(i).copied().filter(|v| v.is_finite() && (0.1..=5.0).contains(v)) { sizes[i] = value; }
@@ -1786,13 +1867,13 @@ fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io
     for value in sizes.iter().chain(frequencies.iter()) {
         contents.push_str(&format!("{value:.3}\n"));
     }
-    std::fs::write("biome_rock_settings.cfg", contents)
+    write_settings_section("biome_rock", &contents)
 }
 
 fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormationSettings; 5] {
     let fallback = BiomeFormationSettings::from_generation(settings);
     let mut result = [fallback; 5];
-    let Ok(contents) = std::fs::read_to_string("biome_formation_settings.cfg") else { return result; };
+    let Ok(contents) = read_settings_section("biome_formations") else { return result; };
     let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
     if values.len() != 45 || values.iter().any(|value| !value.is_finite()) { return result; }
     for i in 0..5 {
@@ -1824,7 +1905,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
             contents.push_str(&format!("{value:.4}\n"));
         }
     }
-    std::fs::write("biome_formation_settings.cfg", contents)
+    write_settings_section("biome_formations", &contents)
 }
 
 enum MenuAction { None, Save, Reset }
@@ -2179,6 +2260,9 @@ fn draw_performance_overlay(
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    if let Err(error) = migrate_legacy_settings() {
+        eprintln!("Nao foi possivel migrar as configuracoes antigas: {error}");
+    }
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
