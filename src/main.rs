@@ -299,9 +299,9 @@ fn write_settings_section(section: &str, section_contents: &str) -> std::io::Res
             replacing = false;
             if &line[1..line.len() - 1] == section {
                 if !found {
-                    output.push_str(&format!("[{section}]\\n"));
+                    output.push_str(&format!("[{section}]\n"));
                     output.push_str(section_contents.trim_end());
-                    output.push('\\n');
+                    output.push('\n');
                     found = true;
                 }
                 replacing = true;
@@ -310,15 +310,15 @@ fn write_settings_section(section: &str, section_contents: &str) -> std::io::Res
         }
         if !replacing {
             output.push_str(line);
-            output.push('\\n');
+            output.push('\n');
         }
     }
 
     if !found {
-        if !output.is_empty() && !output.ends_with("\\n\\n") { output.push('\\n'); }
-        output.push_str(&format!("[{section}]\\n"));
+        if !output.is_empty() && !output.ends_with("\n\n") { output.push('\n'); }
+        output.push_str(&format!("[{section}]\n"));
         output.push_str(section_contents.trim_end());
-        output.push('\\n');
+        output.push('\n');
     }
 
     std::fs::write(DEVELOPER_SETTINGS_FILE, output)
