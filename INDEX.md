@@ -1,0 +1,59 @@
+# Índice do projeto Baluarte
+
+Este arquivo serve como mapa rápido do repositório. Ele descreve a organização atual dos arquivos e aponta onde procurar cada parte do código.
+
+## Estrutura
+
+```text
+Baluarte/
+├── .github/                 # Configurações e automações do GitHub
+├── src/
+│   ├── main.rs              # Inicialização, loop principal, interface,
+│   │                        # chunks, renderização e integração dos sistemas
+│   ├── biomes.rs            # Distribuição espacial e pesos dos biomas
+│   └── generation/
+│       ├── mod.rs           # Ponto de entrada da geração procedural:
+│       │                    # módulos e sementes independentes por sistema
+│       └── rocks.rs         # Tipos e combinação das configurações de
+│                            # formações rochosas por bioma
+├── Cargo.toml               # Dependências e configuração do projeto Rust
+├── README.md                # Visão geral e instruções do projeto
+├── run_game.bat             # Inicialização do jogo no Windows
+└── update_game.bat          # Rotina de atualização do jogo
+```
+
+## Onde encontrar cada sistema
+
+| Área | Arquivo atual | Responsabilidade |
+|---|---|---|
+| Distribuição dos biomas | `src/biomes.rs` | Calcula os pesos dos cinco biomas em coordenadas globais. |
+| Configurações das formações rochosas | `src/generation/rocks.rs` | Define os dados das formações por bioma e combina seus valores conforme os pesos locais. |
+| Sementes dos geradores | `src/generation/mod.rs` | Mantém sementes determinísticas separadas por sistema. |
+| Geração e integração dos chunks | `src/main.rs` | Ainda concentra a orquestração dos geradores, a montagem dos dados dos chunks e a integração com o cache e os workers. |
+| Rios e lagos | `src/main.rs` | As configurações e funções de água ainda estão neste arquivo. |
+| Árvores e pedras isoladas | `src/main.rs` | A seleção dos elementos naturais ainda está neste arquivo. |
+| Malhas e níveis de detalhe | `src/main.rs` | Construção das malhas e integração com a renderização ainda estão neste arquivo. |
+
+## Organização desejada da geração
+
+A refatoração está sendo feita gradualmente. A separação planejada é:
+
+- **Biomas:** definem a distribuição do mundo e os pesos locais.
+- **Rochas e montanhas:** gerador próprio, consultando as configurações do bioma.
+- **Árvores:** gerador próprio, sem alterar os resultados de rochas ou água.
+- **Rios:** gerador independente.
+- **Lagos:** gerador independente de rios.
+- **Composição:** etapa final que combina os resultados e resolve ocupações visuais.
+- **Chunks e renderização:** continuam responsáveis por carregar, armazenar e exibir o resultado, sem reconstruir o sistema atual.
+
+Os itens acima descrevem o destino da refatoração, não significam que todos os módulos já foram extraídos. Consulte a seção de estrutura para saber o que já existe de fato.
+
+## Regras de manutenção
+
+1. Preservar a geração determinística em coordenadas globais.
+2. Manter sementes independentes para que mudanças em um gerador não alterem os sorteios dos outros.
+3. Não permitir que ajustes de um bioma modifiquem as configurações dos demais.
+4. Não acoplar os geradores de rios e lagos.
+5. Manter a composição visual separada da decisão de geração dos elementos.
+6. Preservar o sistema atual de chunks, workers, cache, LOD e renderização.
+7. Evitar introduzir camadas ambientais ou parâmetros que não façam parte do escopo do projeto.
