@@ -4,8 +4,8 @@ use crate::biomes::sample_biome_weights;
 use std::collections::HashMap;
 use super::{seed_for, GenerationSystem, probability_accepts};
 
-pub(crate) const CATEGORY_FIELDS: usize = 7;
-pub(crate) const FORMATION_FIELDS: usize = 21;
+pub(crate) const CATEGORY_FIELDS: usize = 8;
+pub(crate) const FORMATION_FIELDS: usize = 3 * CATEGORY_FIELDS;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MountainSettings {
@@ -16,6 +16,7 @@ pub(crate) struct MountainSettings {
     pub(crate) concentration: f32,
     pub(crate) detail: f32,
     pub(crate) fill_holes: bool,
+    pub(crate) occupancy: f32,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BiomeFormationSettings {
@@ -25,18 +26,22 @@ pub(crate) struct BiomeFormationSettings {
 impl MountainSettings {
     fn values(self) -> [f32; CATEGORY_FIELDS] {
         [self.size,self.spacing,self.chance,self.irregularity,self.concentration,self.detail,
-         if self.fill_holes {1.0} else {0.0}]
+         if self.fill_holes {1.0} else {0.0}, self.occupancy]
     }
     fn reach(self) -> f32 {
         self.size * 0.5 + self.irregularity + self.detail + self.concentration
     }
     fn valid(self) -> bool {
         if !self.values().iter().all(|v| v.is_finite() && *v >= 0.0)
-            || self.chance > 100.0 || self.spacing < 1.0 { return false; }
+            || self.chance > 100.0 || self.occupancy > 100.0 || self.spacing < 1.0 { return false; }
         // Orçamento de busca por categoria e bioma, sem alterar o valor fornecido.
         let side = (CHUNK_CELLS as f32 / self.spacing).ceil()
             + 2.0 * (self.reach() / self.spacing).ceil() + 5.0;
-        self.chance == 0.0 || self.size == 0.0 || side * side <= 1024.0
+        if self.chance == 0.0 || self.size == 0.0 || self.occupancy == 0.0 {return true;}
+        // A máscara é verificada em blocos; rejeita configurações de custo excessivo
+        // sem reduzir silenciosamente as dimensões ou a ocupação informadas.
+        let mask_side = (2.0 * (self.size * 0.5 + self.irregularity + self.detail) / OCCUPANCY_SCALE).ceil() + 3.0;
+        side * side <= 1024.0 && (self.occupancy == 100.0 || mask_side * mask_side <= 4096.0)
     }
 }
 impl BiomeFormationSettings {
@@ -47,7 +52,7 @@ impl BiomeFormationSettings {
         let categories = std::array::from_fn(|i| {
             let b = i * CATEGORY_FIELDS;
             MountainSettings { size:v[b],spacing:v[b+1],chance:v[b+2],irregularity:v[b+3],
-                concentration:v[b+4],detail:v[b+5],fill_holes:v[b+6] == 1.0 }
+                concentration:v[b+4],detail:v[b+5],fill_holes:v[b+6] == 1.0,occupancy:v[b+7] }
         });
         if (0..3).any(|i| {let x=v[i*CATEGORY_FIELDS+6]; x != 0.0 && x != 1.0})
             || !categories.iter().all(|c: &MountainSettings| c.valid()) { return None; }
@@ -60,10 +65,70 @@ impl BiomeFormationSettings {
             spacing: v[1] * 128.0,
             chance: [v[2]*100.0,v[7]*100.0/3.0,v[6]*100.0/3.0][i],
             irregularity: v[3], concentration: v[4]*8.0, detail:v[5],
-            fill_holes: v[8] == 1.0,
+            fill_holes: v[8] == 1.0, occupancy:100.0,
         });
         Self {categories}
     }
+}
+
+// Escala territorial comum a todos os biomas e categorias, em células.
+// A distribuição do ruído bilinear é calibrada uma única vez; não é uniforme.
+const OCCUPANCY_SCALE: f32 = 128.0;
+fn occupancy_node(x:i32,y:i32,biome:usize,category:usize)->f32 {
+    random01(seed_for(GenerationSystem::Rocks,x,y)
+        ^ 0xB6D3_8A91
+        ^ ((biome as u32+1).wrapping_mul(0xA24B_AED5))
+        ^ ((category as u32+1).wrapping_mul(0x9FB2_1C65)))
+}
+fn bilinear(a:f32,b:f32,c:f32,d:f32,u:f32,v:f32)->f32 {
+    let top=a+(b-a)*u;
+    let bottom=c+(d-c)*u;
+    top+(bottom-top)*v
+}
+fn occupancy_threshold(percent:f32)->f32 {
+    // Estimativa determinística dos quantis do campo (a área é aproximada).
+    static DISTRIBUTION: std::sync::OnceLock<Vec<f32>>=std::sync::OnceLock::new();
+    let sorted=DISTRIBUTION.get_or_init(|| {
+        let mut values=Vec::with_capacity(32768);
+        for k in 0u32..32768 {
+            let seed=k.wrapping_mul(0x9E37_79B9)^0x723A_5F19;
+            let sample=|j:u32| random01(seed.wrapping_add(j.wrapping_mul(0x85EB_CA6B)));
+            values.push(bilinear(sample(1),sample(2),sample(3),sample(4),sample(5),sample(6)));
+        }
+        values.sort_unstable_by(|a,b|a.total_cmp(b));
+        values
+    });
+    sorted[((percent/100.0)*(sorted.len()-1) as f32) as usize]
+}
+fn occupancy_allows(m:Mountain,biome:usize,category:usize)->bool {
+    let c=m.config;
+    if c.occupancy==0.0 {return false;}
+    if c.occupancy==100.0 {return true;}
+    let limit=occupancy_threshold(c.occupancy);
+    // O quadrado envolvente é conservador: aceita a montanha inteira ou rejeita.
+    // Dentro de cada bloco bilinear, os extremos estão nos quatro cantos
+    // do retângulo de interseção. Não é necessário testar cada célula rochosa.
+    let radius=c.size*0.5+c.irregularity+c.detail;
+    let min_x=(m.x-radius)/OCCUPANCY_SCALE;
+    let max_x=(m.x+radius)/OCCUPANCY_SCALE;
+    let min_y=(m.y-radius)/OCCUPANCY_SCALE;
+    let max_y=(m.y+radius)/OCCUPANCY_SCALE;
+    for y in min_y.floor() as i32..=max_y.floor() as i32 {
+        for x in min_x.floor() as i32..=max_x.floor() as i32 {
+            let u0=(min_x-x as f32).max(0.0);
+            let u1=(max_x-x as f32).min(1.0);
+            let v0=(min_y-y as f32).max(0.0);
+            let v1=(max_y-y as f32).min(1.0);
+            let a=occupancy_node(x,y,biome,category);
+            let b=occupancy_node(x.wrapping_add(1),y,biome,category);
+            let c=occupancy_node(x,y.wrapping_add(1),biome,category);
+            let d=occupancy_node(x.wrapping_add(1),y.wrapping_add(1),biome,category);
+            for u in [u0,u1] {for v in [v0,v1] {
+                if bilinear(a,b,c,d,u,v)>limit {return false;}
+            }}
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -82,7 +147,8 @@ fn candidate(rx:i32,ry:i32,biome:usize,category:usize,c:MountainSettings) -> Opt
     let x = x0 + (value_noise(x0*0.01+13.0,y0*0.01)-0.5)*2.0*c.concentration;
     let y = y0 + (value_noise(x0*0.01,y0*0.01+71.0)-0.5)*2.0*c.concentration;
     if sample_biome_weights(x*ROCK_GRID,y*ROCK_GRID).dominant() as usize != biome { return None; }
-    Some(Mountain {x,y,seed,config:c})
+    let mountain=Mountain {x,y,seed,config:c};
+    occupancy_allows(mountain,biome,category).then_some(mountain)
 }
 
 fn contains(m:Mountain,gx:i32,gy:i32) -> bool {
@@ -116,7 +182,7 @@ pub(crate) fn mask_for_chunk(
     let mut mask=vec![false;W*W];
     for (biome,f) in formations.iter().enumerate() {
         for (category,&c) in f.categories.iter().enumerate() {
-            if c.chance==0.0 || c.size==0.0 {continue;}
+            if c.chance==0.0 || c.size==0.0 || c.occupancy==0.0 {continue;}
             let margin=c.reach()+2.0;
             let min_x=((ox as f32-margin)/c.spacing).floor() as i32;
             let max_x=((ox as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
@@ -157,7 +223,7 @@ pub(crate) fn mask_for_chunk(
 mod tests {
     use super::*;
     fn config(size:f32)->MountainSettings {
-        MountainSettings{size,spacing:100.0,chance:100.0,irregularity:0.0,concentration:0.0,detail:0.0,fill_holes:true}
+        MountainSettings{size,spacing:100.0,chance:100.0,irregularity:0.0,concentration:0.0,detail:0.0,fill_holes:true,occupancy:100.0}
     }
     #[test]
     fn size_is_absolute_and_category_independent() {
@@ -170,6 +236,30 @@ mod tests {
     fn zero_probability_disables_candidate() {
         let mut c=config(10.0);c.chance=0.0;
         assert!(candidate(1,2,0,0,c).is_none());
+    }
+    #[test]
+    fn occupancy_endpoints_and_monotonicity() {
+        let mut m=Mountain{x:100.0,y:200.0,seed:1,config:config(10.0)};
+        m.config.occupancy=0.0;
+        assert!(!occupancy_allows(m,0,0));
+        let mut accepted=false;
+        for percent in 1..=100 {
+            m.config.occupancy=percent as f32;
+            let current=occupancy_allows(m,0,0);
+            assert!(!accepted || current);
+            accepted=current;
+        }
+        assert!(accepted);
+    }
+    #[test]
+    fn occupation_fields_have_independent_round_trip() {
+        let mut f=BiomeFormationSettings{categories:[config(10.0);3]};
+        for (i,category) in f.categories.iter_mut().enumerate() {category.occupancy=20.0+i as f32*30.0;}
+        let restored=BiomeFormationSettings::from_values(f.values()).unwrap();
+        assert_eq!(restored.categories.map(|c|c.occupancy),[20.0,50.0,80.0]);
+        let mut invalid=f.values();
+        invalid[7]=101.0;
+        assert!(BiomeFormationSettings::from_values(invalid).is_none());
     }
     #[test]
     fn settings_round_trip() {
