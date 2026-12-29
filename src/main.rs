@@ -1834,23 +1834,36 @@ fn draw_dev_menu(fields: &mut [String; 40], focused: &mut usize, page: &mut usiz
             }
         }
 
-        let labels: Vec<(usize, &str, &str)> = if *biome_tab == 0 {
-            vec![
-                (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
-                (28, "Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
-                (29, "Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
-            ]
-        } else {
-            let names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
-            let i = *biome_tab - 1;
-            let base = 30 + i * 2;
-            vec![
-                (base, Box::leak(format!("Tamanho das montanhas em {}", names[i]).into_boxed_str()), "Multiplicador do tamanho (0.1 a 5)."),
-                (base + 1, Box::leak(format!("Frequência das montanhas em {}", names[i]).into_boxed_str()), "Densidade das formações (0 a 3; padrão 1)."),
-            ]
-        };
-        for (field_index, label, description) in labels {
-            let row = if *biome_tab == 0 { field_index - 27 } else { field_index - (30 + (*biome_tab - 1) * 2) };
+        let biome_names = ["Planícies", "Regiões montanhosas", "Bosque", "Campo de pedra", "Pântano"];
+        let visible_count = if *biome_tab == 0 { 3 } else { 2 };
+        for row in 0..visible_count {
+            let (field_index, label, description) = if *biome_tab == 0 {
+                let data = [
+                    (27, "Tamanho dos biomas", "Multiplicador de escala; qualquer valor positivo."),
+                    (28, "Quantidade de pedras", "Probabilidade de cubos isolados no Campo de pedra (0 a 100%)."),
+                    (29, "Quantidade de arvores", "Densidade geral de arvores (0 a 100%)."),
+                ];
+                data[row]
+            } else {
+                let biome_index = *biome_tab - 1;
+                let field_index = 30 + biome_index * 2 + row;
+                let label = if row == 0 { "Tamanho das montanhas em " } else { "Frequência das montanhas em " };
+                let description = if row == 0 { "Multiplicador do tamanho (0.1 a 5)." } else { "Densidade das formações (0 a 3; padrão 1)." };
+                let full_label = match (biome_index, row) {
+                    (0, 0) => "Tamanho das montanhas em Planícies",
+                    (0, 1) => "Frequência das montanhas em Planícies",
+                    (1, 0) => "Tamanho das montanhas em Regiões montanhosas",
+                    (1, 1) => "Frequência das montanhas em Regiões montanhosas",
+                    (2, 0) => "Tamanho das montanhas em Bosque",
+                    (2, 1) => "Frequência das montanhas em Bosque",
+                    (3, 0) => "Tamanho das montanhas em Campo de pedra",
+                    (3, 1) => "Frequência das montanhas em Campo de pedra",
+                    (4, 0) => "Tamanho das montanhas em Pântano",
+                    _ => "Frequência das montanhas em Pântano",
+                };
+                let _ = (label, biome_names[biome_index]);
+                (field_index, full_label, description)
+            };
             let y = list_top + row as f32 * row_height - *scroll;
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(label, content_x, y + 19.0, 19.0, WHITE);
