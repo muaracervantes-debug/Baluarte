@@ -6,6 +6,7 @@ use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 static VISUALIZE_BIOMES: AtomicBool = AtomicBool::new(false);
+static VISUALIZE_NATURAL_ELEMENTS: AtomicBool = AtomicBool::new(true);
 
 #[cfg(target_os = "windows")]
 mod gpu_usage {
@@ -1828,7 +1829,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -2072,6 +2073,21 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
                 VISUALIZE_BIOMES.store(*visualize_biomes, Ordering::Relaxed);
             }
 
+            draw_text("Visualizacao de elementos naturais", content_x, list_top + 91.0, 23.0, WHITE);
+            draw_text("Exibe ou oculta pedras, agua e arvores.", content_x, list_top + 117.0, 16.0, GRAY);
+            let natural_toggle = Rect::new(input_x, list_top + 74.0, 64.0, 38.0);
+            let natural_hover = natural_toggle.contains(vec2(mx, my));
+            draw_rectangle(natural_toggle.x, natural_toggle.y, natural_toggle.w, natural_toggle.h,
+                if *visualize_natural_elements { Color::from_rgba(42, 125, 76, 255) }
+                else if natural_hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(natural_toggle.x, natural_toggle.y, natural_toggle.w, natural_toggle.h, 1.5, GRAY);
+            draw_text(if *visualize_natural_elements { "ON" } else { "OFF" }, natural_toggle.x + 15.0, natural_toggle.y + 25.0, 18.0, WHITE);
+            if clicked && natural_toggle.contains(vec2(mx, my)) {
+                *visualize_natural_elements = !*visualize_natural_elements;
+                VISUALIZE_NATURAL_ELEMENTS.store(*visualize_natural_elements, Ordering::Relaxed);
+            }
+
             let legend = [
                 ("Planicies", Color::from_rgba(25, 220, 65, 255)),
                 ("Regioes montanhosas", Color::from_rgba(255, 220, 0, 255)),
@@ -2080,7 +2096,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
                 ("Pantano", Color::from_rgba(185, 45, 230, 255)),
             ];
             for (i, (label, color)) in legend.iter().enumerate() {
-                let y = list_top + 82.0 + i as f32 * 43.0;
+                let y = list_top + 142.0 + i as f32 * 43.0;
                 draw_rectangle(content_x, y, 28.0, 28.0, *color);
                 draw_rectangle_lines(content_x, y, 28.0, 28.0, 1.0, WHITE);
                 draw_text(label, content_x + 42.0, y + 21.0, 19.0, WHITE);
@@ -2306,6 +2322,7 @@ async fn main() {
     let mut biome_tab = 0usize;
     let mut debug_tab = 0usize;
     let mut visualize_biomes = false;
+    let mut visualize_natural_elements = true;
     let mut menu_status = String::new();
 
     loop {
@@ -2383,16 +2400,18 @@ async fn main() {
 
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
-                let mesh = if zoom >= 0.45 {
-                    &chunk.mesh
-                } else if zoom >= 0.18 {
-                    &chunk.medium_mesh
-                } else {
-                    &chunk.far_mesh
-                };
-                // Terreno e água estão combinados em uma única malha por chunk.
-                if !mesh.indices.is_empty() {
-                    draw_mesh(mesh);
+                if VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed) {
+                    let mesh = if zoom >= 0.45 {
+                        &chunk.mesh
+                    } else if zoom >= 0.18 {
+                        &chunk.medium_mesh
+                    } else {
+                        &chunk.far_mesh
+                    };
+                    // Pedras, arvores e agua ficam ocultas juntas nesta visualizacao.
+                    if !mesh.indices.is_empty() {
+                        draw_mesh(mesh);
+                    }
                 }
             }
         }
@@ -2440,7 +2459,7 @@ async fn main() {
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut debug_tab, &mut visualize_biomes, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
