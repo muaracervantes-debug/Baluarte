@@ -5,6 +5,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static BIOME_SIZE_BITS: AtomicU32 = AtomicU32::new(2.0f32.to_bits());
 static STONE_DENSITY_BITS: AtomicU32 = AtomicU32::new(0.08f32.to_bits());
 static TREE_DENSITY_BITS: AtomicU32 = AtomicU32::new(0.08f32.to_bits());
+static BIOME_STONE_DENSITY_BITS: [AtomicU32; 5] = [
+    AtomicU32::new(0.0f32.to_bits()), AtomicU32::new(0.0f32.to_bits()),
+    AtomicU32::new(0.0f32.to_bits()), AtomicU32::new(0.08f32.to_bits()),
+    AtomicU32::new(0.0f32.to_bits()),
+];
+static BIOME_TREE_DENSITY_BITS: [AtomicU32; 5] = [
+    AtomicU32::new(0.08f32.to_bits()), AtomicU32::new(0.08f32.to_bits()),
+    AtomicU32::new(0.08f32.to_bits()), AtomicU32::new(0.08f32.to_bits()),
+    AtomicU32::new(0.08f32.to_bits()),
+];
+
 
 pub fn set_tree_density(density: f32) {
     if density.is_finite() {
@@ -25,6 +36,23 @@ pub fn set_scattered_stone_density(density: f32) {
 
 pub fn scattered_stone_density() -> f32 {
     f32::from_bits(STONE_DENSITY_BITS.load(Ordering::Relaxed))
+}
+
+pub fn set_biome_stone_density(biome: Biome, value: f32) {
+    if value.is_finite() {
+        BIOME_STONE_DENSITY_BITS[biome as usize].store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+pub fn biome_stone_density(biome: Biome) -> f32 {
+    f32::from_bits(BIOME_STONE_DENSITY_BITS[biome as usize].load(Ordering::Relaxed))
+}
+pub fn set_biome_tree_density(biome: Biome, value: f32) {
+    if value.is_finite() {
+        BIOME_TREE_DENSITY_BITS[biome as usize].store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+pub fn biome_tree_density(biome: Biome) -> f32 {
+    f32::from_bits(BIOME_TREE_DENSITY_BITS[biome as usize].load(Ordering::Relaxed))
 }
 
 /// Define o multiplicador do tamanho das regiões de bioma.
