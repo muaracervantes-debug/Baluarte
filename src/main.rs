@@ -1726,7 +1726,7 @@ fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 60], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 50], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
