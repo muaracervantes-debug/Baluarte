@@ -5,6 +5,7 @@
 
 pub mod rocks;
 pub mod stones;
+pub mod trees;
 pub mod water;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
