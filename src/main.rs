@@ -1221,8 +1221,19 @@ fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormati
     } else {
         for i in 0..5 {
             let mut values=fallback.values();
-            for j in 0..FORMATION_FIELDS {
-                if let Some(&x)=v.get(i*FORMATION_FIELDS+j) {values[j]=x;}
+            if v.len()==105 {
+                // Formato anterior: sete parâmetros por categoria. Mantém todos
+                // os valores e libera 100% do território por padrão.
+                for category in 0..3 {
+                    let old=(i*3+category)*7;
+                    let new=category*CATEGORY_FIELDS;
+                    values[new..new+7].copy_from_slice(&v[old..old+7]);
+                    values[new+7]=100.0;
+                }
+            } else {
+                for j in 0..FORMATION_FIELDS {
+                    if let Some(&x)=v.get(i*FORMATION_FIELDS+j) {values[j]=x;}
+                }
             }
             // Valida cada categoria independentemente para preservar as demais.
             for category in 0..3 {
@@ -1241,11 +1252,12 @@ fn save_biome_formation_settings(formations:&[BiomeFormationSettings;5])->std::i
     write_settings_section("biome_formations",&contents)
 }
 const BIOME_FIELD_COUNT:usize=FORMATION_FIELDS+2;
+const DEV_FIELD_COUNT:usize=139+5*BIOME_FIELD_COUNT;
 fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1399,12 +1411,12 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
                 let biome_index = *biome_tab - 1;
                 let base = biome_field_base(biome_index);
                 let labels = [
-                    "Tamanho (Pequena)", "Distância (Pequena)", "Chance (Pequena, %)", "Irregularidade (Pequena)", "Concentração (Pequena)", "Detalhamento (Pequena)", "Preencher buracos (Pequena)",
-                    "Tamanho (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)",
-                    "Tamanho (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)",
+                    "Tamanho (Pequena)", "Distância (Pequena)", "Chance (Pequena, %)", "Irregularidade (Pequena)", "Concentração (Pequena)", "Detalhamento (Pequena)", "Preencher buracos (Pequena)", "Ocupação (Pequena, %)",
+                    "Tamanho (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)", "Ocupação (Média, %)",
+                    "Tamanho (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)", "Ocupação (Grande, %)",
                     "Chance de pedra isolada (%)", "Chance de árvore (%)"];
                 let descriptions = ["Diâmetro-base em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
-                    "Amplitude de deformação em células.","Deslocamento regional em células.","Amplitude dos detalhes em células.","1 fecha cavidades de uma célula; 0 não fecha."];
+                    "Amplitude de deformação em células.","Deslocamento regional em células.","Amplitude dos detalhes em células.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%)."];
                 let description = if row < FORMATION_FIELDS {descriptions[row % CATEGORY_FIELDS]}
                     else {"Chance por oportunidade (0 a 100%), antes das colisões."};
                 (base+row,labels[row],description)
@@ -1708,7 +1720,7 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
-    let mut draft_fields: [String; 254] = std::array::from_fn(|_| String::new());
+    let mut draft_fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -1960,7 +1972,7 @@ async fn main() {
                                 menu_status = "Valores invalidos: tamanho dos biomas > 0; altura > 0; confira os limites dos parametros e densidades (0-100%).".to_owned();
                             }
                         } else {
-                            menu_status = "Confira chances 0-100, distancias >= 1, valores nao negativos e custo de busca das montanhas.".to_owned();
+                            menu_status = "Confira chances e ocupacoes 0-100, distancias >= 1 e custo de busca das montanhas.".to_owned();
                         }
                     } else {
                         let parsed: Option<[f32; 4]> = (|| Some([
