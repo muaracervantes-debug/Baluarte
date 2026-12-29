@@ -2,8 +2,10 @@ use macroquad::prelude::*;
 mod biomes;
 use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicU64, Ordering}};
+use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
+
+static VISUALIZE_BIOMES: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 mod gpu_usage {
@@ -490,6 +492,7 @@ fn add_colored_quad(mesh: &mut CpuMesh, corners: [Vec3; 4], colors: [Color; 4]) 
 // Chão contínuo em uma grade compartilhada. Cada vértice calcula a cor
 // uma única vez, em vez de recalcular os quatro cantos de cada quad.
 fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
+    let visualize_biomes = VISUALIZE_BIOMES.load(Ordering::Relaxed);
     const SUBDIVISIONS: usize = 8;
     const ROW_WIDTH: usize = SUBDIVISIONS + 1;
     let vertex_count = ROW_WIDTH * ROW_WIDTH;
@@ -2066,6 +2069,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
             draw_text(if *visualize_biomes { "ON" } else { "OFF" }, toggle.x + 15.0, toggle.y + 25.0, 18.0, WHITE);
             if clicked && toggle.contains(vec2(mx, my)) {
                 *visualize_biomes = !*visualize_biomes;
+                VISUALIZE_BIOMES.store(*visualize_biomes, Ordering::Relaxed);
             }
 
             let legend = [
