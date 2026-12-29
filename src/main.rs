@@ -1,5 +1,6 @@
 use macroquad::prelude::*;
 mod biomes;
+mod generation;
 use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
@@ -968,9 +969,7 @@ struct RiverRoute {
 }
 
 fn water_region_seed(rx: i32, ry: i32) -> u32 {
-    (rx as u32).wrapping_mul(0x9E3779B9)
-        ^ (ry as u32).wrapping_mul(0x85EBCA6B)
-        ^ 0x51A7E123
+    generation::seed_for(generation::GenerationSystem::WaterRegions, rx, ry)
 }
 
 // Calcula a influência média dos biomas em vários pontos da região. Isso evita
@@ -1424,9 +1423,7 @@ fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, 
 
 // Candidatos determinísticos para pedras cúbicas isoladas no Campo de pedra.
 fn scattered_stone_seed(gx: i32, gy: i32) -> u32 {
-    (gx as u32).wrapping_mul(0x9E3779B9)
-        ^ (gy as u32).wrapping_mul(0x85EBCA6B)
-        ^ 0x51A11E
+    generation::seed_for(generation::GenerationSystem::ScatteredStones, gx, gy)
 }
 
 fn is_isolated_stone_candidate(gx: i32, gy: i32) -> bool {
@@ -1617,8 +1614,7 @@ fn generate_chunk(
     let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(8) * 8;
     for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(8) {
         for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(8) {
-            let seed = (gx as u32).wrapping_mul(0x9E3779B9)
-                ^ (gy as u32).wrapping_mul(0x85EBCA6B) ^ 0x7AEE_2026;
+            let seed = generation::seed_for(generation::GenerationSystem::Trees, gx, gy);
             let jitter_x = (random01(seed) - 0.5) * ROCK_GRID * 1.2;
             let jitter_z = (random01(seed.wrapping_add(1)) - 0.5) * ROCK_GRID * 1.2;
             let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
