@@ -509,7 +509,7 @@ fn build_ground_mesh(chunk_x: i32, chunk_y: i32) -> CpuMesh {
         for x in 0..=SUBDIVISIONS {
             let world_x = left + x as f32 * cell_size;
             let world_z = top + y as f32 * cell_size;
-            let color = biome_ground_color(world_x, world_z, 96);
+            let color = biome_ground_color(world_x, world_z, 96, visualize_biomes);
             mesh.vertices.push(Vertex {
                 position: vec3(world_x, -1.0, world_z),
                 uv: Vec2::ZERO,
@@ -684,15 +684,25 @@ fn random01(seed: u32) -> f32 {
 
 // Mistura as cores-base pelos pesos dos biomas usando coordenadas globais.
 // A variação de luminosidade mantém a textura visual que o terreno já possuía.
-fn biome_ground_color(world_x: f32, world_y: f32, shade: u8) -> Color {
+fn biome_ground_color(world_x: f32, world_y: f32, shade: u8, visualize_biomes: bool) -> Color {
     let weights = sample_biome_weights(world_x, world_y);
-    let palettes = [
-        (Biome::Plains, Color::from_rgba(78, 137, 67, 255)),
-        (Biome::Mountainous, Color::from_rgba(65, 112, 59, 255)),
-        (Biome::Woodland, Color::from_rgba(72, 133, 61, 255)),
-        (Biome::Stonefield, Color::from_rgba(151, 143, 83, 255)),
-        (Biome::Swamp, Color::from_rgba(48, 91, 54, 255)),
-    ];
+    let palettes = if visualize_biomes {
+        [
+            (Biome::Plains, Color::from_rgba(25, 220, 65, 255)),
+            (Biome::Mountainous, Color::from_rgba(255, 220, 0, 255)),
+            (Biome::Woodland, Color::from_rgba(240, 35, 35, 255)),
+            (Biome::Stonefield, Color::from_rgba(25, 105, 255, 255)),
+            (Biome::Swamp, Color::from_rgba(185, 45, 230, 255)),
+        ]
+    } else {
+        [
+            (Biome::Plains, Color::from_rgba(78, 137, 67, 255)),
+            (Biome::Mountainous, Color::from_rgba(65, 112, 59, 255)),
+            (Biome::Woodland, Color::from_rgba(72, 133, 61, 255)),
+            (Biome::Stonefield, Color::from_rgba(151, 143, 83, 255)),
+            (Biome::Swamp, Color::from_rgba(48, 91, 54, 255)),
+        ]
+    };
 
     let mut red = 0.0;
     let mut green = 0.0;
@@ -1815,7 +1825,7 @@ fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> st
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1825,7 +1835,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
     let input_x = content_x + 350.0;
     let input_w = (sw - input_x - 48.0).max(120.0);
     let button_y = sh - 62.0;
-    let list_top = if *page == 4 { 174.0 } else { 112.0 };
+    let list_top = if *page == 4 || *page == 3 { 174.0 } else { 112.0 };
     let list_bottom = button_y - 36.0;
     let list_height = (list_bottom - list_top).max(80.0);
 
@@ -1851,7 +1861,7 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else if *page == 3 { if *debug_tab == 0 { 8 } else { 1 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1999,27 +2009,78 @@ fn draw_dev_menu(fields: &mut [String; 85], focused: &mut usize, page: &mut usiz
         }
     } else {
         draw_text("Debug", content_x, 58.0, 30.0, WHITE);
-        draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 88.0, 17.0, LIGHTGRAY);
-        let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
-            "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual"];
-        let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
-            "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
-            "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
-            "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera."];
-        for i in 0..8 {
-            let y = list_top + i as f32 * row_height - *scroll;
-            if y < list_top || y + row_height > list_bottom { continue; }
-            draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 42.0, 15.0, GRAY);
-            let rect = Rect::new(input_x, y + 3.0, 42.0, 34.0);
+        draw_text("Configure os parametros de depuracao e a visualizacao dos biomas.", content_x, 88.0, 17.0, LIGHTGRAY);
+        let tabs = ["Parametros", "Geral"];
+        let gap = 10.0;
+        let tab_width = ((sw - content_x - 42.0) - gap) / 2.0;
+        for (i, label) in tabs.iter().enumerate() {
+            let rect = Rect::new(content_x + i as f32 * (tab_width + gap), 112.0, tab_width, 42.0);
             let hover = rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
-                if debug_options[i] { Color::from_rgba(42, 125, 76, 255) }
+                if *debug_tab == i { Color::from_rgba(66, 83, 105, 255) }
                 else if hover { Color::from_rgba(55, 61, 72, 255) }
                 else { Color::from_rgba(39, 44, 54, 255) });
-            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, GRAY);
-            draw_text(if debug_options[i] { "ON" } else { "OFF" }, rect.x + 7.0, rect.y + 24.0, 17.0, WHITE);
-            if clicked && rect.contains(vec2(mx, my)) { debug_options[i] = !debug_options[i]; }
+            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.0,
+                if *debug_tab == i { SKYBLUE } else { GRAY });
+            let text_width = measure_text(label, None, 19, 1.0).width;
+            draw_text(label, rect.x + (rect.w - text_width) * 0.5, rect.y + 27.0, 19.0, WHITE);
+            if clicked && rect.contains(vec2(mx, my)) {
+                *debug_tab = i;
+                *scroll = 0.0;
+            }
+        }
+
+        if *debug_tab == 0 {
+            draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 166.0, 16.0, LIGHTGRAY);
+            let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
+                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual"];
+            let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
+                "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
+                "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
+                "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera."];
+            for i in 0..8 {
+                let y = list_top + i as f32 * row_height - *scroll;
+                if y < list_top || y + row_height > list_bottom { continue; }
+                draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
+                draw_text(descriptions[i], content_x, y + 42.0, 15.0, GRAY);
+                let rect = Rect::new(input_x, y + 3.0, 42.0, 34.0);
+                let hover = rect.contains(vec2(mx, my));
+                draw_rectangle(rect.x, rect.y, rect.w, rect.h,
+                    if debug_options[i] { Color::from_rgba(42, 125, 76, 255) }
+                    else if hover { Color::from_rgba(55, 61, 72, 255) }
+                    else { Color::from_rgba(39, 44, 54, 255) });
+                draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5, GRAY);
+                draw_text(if debug_options[i] { "ON" } else { "OFF" }, rect.x + 7.0, rect.y + 24.0, 17.0, WHITE);
+                if clicked && rect.contains(vec2(mx, my)) { debug_options[i] = !debug_options[i]; }
+            }
+        } else {
+            draw_text("Visualizacao de biomas", content_x, list_top + 22.0, 23.0, WHITE);
+            draw_text("Aplica cores fortes ao chao para identificar cada regiao.", content_x, list_top + 48.0, 16.0, GRAY);
+            let toggle = Rect::new(input_x, list_top + 5.0, 64.0, 38.0);
+            let hover = toggle.contains(vec2(mx, my));
+            draw_rectangle(toggle.x, toggle.y, toggle.w, toggle.h,
+                if *visualize_biomes { Color::from_rgba(42, 125, 76, 255) }
+                else if hover { Color::from_rgba(55, 61, 72, 255) }
+                else { Color::from_rgba(39, 44, 54, 255) });
+            draw_rectangle_lines(toggle.x, toggle.y, toggle.w, toggle.h, 1.5, GRAY);
+            draw_text(if *visualize_biomes { "ON" } else { "OFF" }, toggle.x + 15.0, toggle.y + 25.0, 18.0, WHITE);
+            if clicked && toggle.contains(vec2(mx, my)) {
+                *visualize_biomes = !*visualize_biomes;
+            }
+
+            let legend = [
+                ("Planicies", Color::from_rgba(25, 220, 65, 255)),
+                ("Regioes montanhosas", Color::from_rgba(255, 220, 0, 255)),
+                ("Bosque", Color::from_rgba(240, 35, 35, 255)),
+                ("Campo de pedra", Color::from_rgba(25, 105, 255, 255)),
+                ("Pantano", Color::from_rgba(185, 45, 230, 255)),
+            ];
+            for (i, (label, color)) in legend.iter().enumerate() {
+                let y = list_top + 82.0 + i as f32 * 43.0;
+                draw_rectangle(content_x, y, 28.0, 28.0, *color);
+                draw_rectangle_lines(content_x, y, 28.0, 28.0, 1.0, WHITE);
+                draw_text(label, content_x + 42.0, y + 21.0, 19.0, WHITE);
+            }
         }
     }
 
@@ -2239,6 +2300,8 @@ async fn main() {
     let mut selected_page = 4usize;
     let mut menu_scroll = 0.0f32;
     let mut biome_tab = 0usize;
+    let mut debug_tab = 0usize;
+    let mut visualize_biomes = false;
     let mut menu_status = String::new();
 
     loop {
@@ -2373,7 +2436,7 @@ async fn main() {
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut debug_tab, &mut visualize_biomes, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
