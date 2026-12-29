@@ -191,6 +191,9 @@ struct GenerationSettings {
     medium_weight: f32,
     detail_weight: f32,
     cellular_neighbors: f32,
+    large_group_frequency: f32,
+    medium_group_frequency: f32,
+    fill_mountain_holes: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +242,9 @@ impl Default for GenerationSettings {
             warp_amount: 20.0, region_scale: 0.0024,
             broad_weight: 0.55, medium_weight: 0.3, detail_weight: 0.15,
             cellular_neighbors: 5.0,
+            large_group_frequency: 1.0,
+            medium_group_frequency: 1.0,
+            fill_mountain_holes: true,
         }
     }
 }
@@ -259,7 +265,8 @@ fn load_generation_settings() -> GenerationSettings {
     let v = [read(8,d.mountain_size),read(9,d.mountain_spacing),read(10,d.small_group_frequency),
         read(11,d.irregularity),read(12,d.regional_concentration),read(13,d.warp_amount),
         read(14,d.region_scale),read(15,d.broad_weight),read(16,d.medium_weight),
-        read(17,d.detail_weight),read(18,d.cellular_neighbors)];
+        read(17,d.detail_weight),read(18,d.cellular_neighbors),
+        read(19,d.large_group_frequency),read(20,d.medium_group_frequency),read(21,if d.fill_mountain_holes {1.0} else {0.0})];
     GenerationSettings {
         broad:values[0],detail:values[1],island_threshold:values[2],rock_height:values[3],
         mountain_size:if v[0]>0.0 {v[0]} else {d.mountain_size},
@@ -270,6 +277,9 @@ fn load_generation_settings() -> GenerationSettings {
         warp_amount:v[5],
         region_scale:if v[6]>0.0 {v[6]} else {d.region_scale},
         broad_weight:v[7],medium_weight:v[8],detail_weight:v[9],cellular_neighbors:v[10],
+        large_group_frequency:if (0.0..=3.0).contains(&v[11]) {v[11]} else {d.large_group_frequency},
+        medium_group_frequency:if (0.0..=3.0).contains(&v[12]) {v[12]} else {d.medium_group_frequency},
+        fill_mountain_holes:v[13] >= 0.5,
     }
 }
 
@@ -280,7 +290,8 @@ fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std:
         camera.move_speed, camera.min_zoom, camera.max_zoom, camera.zoom_step,
         settings.mountain_size, settings.mountain_spacing, settings.small_group_frequency,
         settings.irregularity, settings.regional_concentration, settings.warp_amount, settings.region_scale,
-        settings.broad_weight, settings.medium_weight, settings.detail_weight, settings.cellular_neighbors))
+        settings.broad_weight, settings.medium_weight, settings.detail_weight, settings.cellular_neighbors,
+        settings.large_group_frequency, settings.medium_group_frequency, if settings.fill_mountain_holes {1.0} else {0.0}))
 }
 const CAMERA_HEIGHT: f32 = 2048.0;
 
@@ -717,8 +728,10 @@ fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings) -> bool {
         / rock_size.max(0.1)).clamp(0.003, 0.36);
     let detail_scale = (settings.detail * 0.65 / rock_size.max(0.1))
         .clamp(0.025, 0.65);
-    let broad = value_noise(wx * broad_scale, wy * broad_scale);
-    let medium = value_noise(wx * broad_scale * 2.8 + 43.1, wy * broad_scale * 2.8 - 19.7);
+    let large_scale = broad_scale * (0.5 + settings.large_group_frequency * 0.5);
+    let broad = value_noise(wx * large_scale, wy * large_scale);
+    let medium_scale = broad_scale * 2.8 * (0.5 + settings.medium_group_frequency * 0.5);
+    let medium = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
     let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
 
     // Campo independente de concentração regional, em escala bem maior
@@ -1397,6 +1410,29 @@ fn generate_chunk(
         }
     }
 
+    // Quando ativado, fecha cavidades de uma célula totalmente cercadas por rocha.
+    // A leitura usa a máscara original para evitar que o preenchimento se propague.
+    if settings.fill_mountain_holes {
+        let mut filled_mask = rock_mask.clone();
+        for my in 1..(MASK_WIDTH - 1) {
+            for mx in 1..(MASK_WIDTH - 1) {
+                let index = my * MASK_WIDTH + mx;
+                if rock_mask[index] { continue; }
+                let mut enclosed = true;
+                for oy in -1..=1 {
+                    for ox in -1..=1 {
+                        if ox == 0 && oy == 0 { continue; }
+                        let neighbor = (my as isize + oy) as usize * MASK_WIDTH
+                            + (mx as isize + ox) as usize;
+                        enclosed &= rock_mask[neighbor];
+                    }
+                }
+                if enclosed { filled_mask[index] = true; }
+            }
+        }
+        rock_mask = filled_mask;
+    }
+
     // Pré-calcula candidatos também na borda do chunk para manter
     // espaçamento determinístico sem repetir amostras de bioma por vizinho.
     let mut stone_candidate_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
@@ -1726,7 +1762,7 @@ fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 50], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; 53], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 8]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1762,7 +1798,7 @@ fn draw_dev_menu(fields: &mut [String; 50], focused: &mut usize, page: &mut usiz
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 0 { 64.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 0 { 15 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 1 } else { 4 } } else { 8 };
+    let row_count = if *page == 0 { 10 } else if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 1 } else { 4 } } else { 8 };
     let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
@@ -1775,18 +1811,18 @@ fn draw_dev_menu(fields: &mut [String; 50], focused: &mut usize, page: &mut usiz
     if *page == 0 {
         draw_text("Formacoes de pedras", content_x, 43.0, 30.0, WHITE);
         draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 75.0, 17.0, LIGHTGRAY);
-        let labels = ["Broad", "Detail", "Island Threshold", "Rock Height",
-            "Tamanho das montanhas", "Distancia entre montanhas", "Quantidade de grupos pequenos",
-            "Irregularidade dos contornos", "Intensidade regional", "Warp amount", "Region scale",
-            "Peso Broad", "Peso Medium", "Peso Detail", "Autômato celular: vizinhos"];
-        let descriptions = ["Controla o tamanho das grandes massas de pedra.", "Controla os recortes e as variacoes pequenas nas bordas.", "Define quanta intensidade o terreno precisa para virar pedra.", "Altera a altura vertical de todas as pedras.",
-            "Aumenta ou reduz o tamanho das montanhas.", "Afasta ou aproxima as regioes de concentracao rochosa.", "Controla a frequencia de pequenos agrupamentos.",
-            "Aumenta ou suaviza as deformacoes dos contornos.", "Aumenta a diferenca entre regioes abertas e rochosas.",
-            "Controla quanto o ruido desloca e deforma as formas.", "Altera o tamanho das regioes amplas de concentracao.",
-            "Define a influencia das grandes formas no terreno.", "Define a influencia das formas de tamanho medio.",
-            "Define a influencia dos detalhes e recortes finos.", "Exige mais ou menos celulas rochosas vizinhas para manter a pedra."];
-        const FIELD_MAP: [usize; 15] = [0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
-        for i in 0..15 {
+        let labels = ["Tamanho das montanhas", "Distância entre montanhas",
+            "Quantidade de grupos pequenos", "Irregularidade", "Intensidade da concentração regional",
+            "Altura das pedras", "Detalhamento das formações", "Quantidade de grupos grandes",
+            "Quantidade de grupos médios", "Buracos dentro das montanhas"];
+        let descriptions = ["Aumenta ou reduz o tamanho das formações.", "Afasta ou aproxima as regiões de concentração rochosa.",
+            "Controla a frequência de agrupamentos pequenos.", "Aumenta ou suaviza as deformações dos contornos.",
+            "Aumenta a diferença entre regiões abertas e rochosas.", "Altera a altura vertical das pedras.",
+            "Controla os recortes e detalhes menores.", "Controla a frequência das grandes formações (0 a 3; padrão 1).",
+            "Controla a frequência das formações médias (0 a 3; padrão 1).",
+            "1 preenche cavidades de uma célula cercadas por montanha; 0 mantém os buracos."];
+        const FIELD_MAP: [usize; 10] = [8, 9, 10, 11, 12, 3, 1, 50, 51, 52];
+        for i in 0..10 {
             let y = list_top + i as f32 * row_height - *scroll;
             if y < list_top || y + row_height > list_bottom { continue; }
             let field = FIELD_MAP[i];
@@ -2139,6 +2175,8 @@ async fn main() {
         initial_rock_sizes[2].to_string(), initial_rock_frequencies[2].to_string(), (initial_stone_densities[2] * 100.0).to_string(), (initial_tree_densities[2] * 100.0).to_string(),
         initial_rock_sizes[3].to_string(), initial_rock_frequencies[3].to_string(), (initial_stone_densities[3] * 100.0).to_string(), (initial_tree_densities[3] * 100.0).to_string(),
         initial_rock_sizes[4].to_string(), initial_rock_frequencies[4].to_string(), (initial_stone_densities[4] * 100.0).to_string(), (initial_tree_densities[4] * 100.0).to_string(),
+        settings.large_group_frequency.to_string(), settings.medium_group_frequency.to_string(),
+        if settings.fill_mountain_holes { "1".to_owned() } else { "0".to_owned() },
     ];
     let mut focused_field = 0usize;
     let mut selected_page = 0usize;
@@ -2282,29 +2320,25 @@ async fn main() {
             match action {
                 MenuAction::Save => {
                     if selected_page == 0 {
-                        let parsed: Option<[f32; 15]> = (|| Some([
-                            draft_fields[0].parse().ok()?, draft_fields[1].parse().ok()?,
-                            draft_fields[2].parse().ok()?, draft_fields[3].parse().ok()?,
+                        let parsed: Option<[f32; 10]> = (|| Some([
                             draft_fields[8].parse().ok()?, draft_fields[9].parse().ok()?,
                             draft_fields[10].parse().ok()?, draft_fields[11].parse().ok()?,
-                            draft_fields[12].parse().ok()?, draft_fields[13].parse().ok()?,
-                            draft_fields[14].parse().ok()?, draft_fields[15].parse().ok()?,
-                            draft_fields[16].parse().ok()?, draft_fields[17].parse().ok()?,
-                            draft_fields[18].parse().ok()?,
+                            draft_fields[12].parse().ok()?, draft_fields[3].parse().ok()?,
+                            draft_fields[1].parse().ok()?, draft_fields[50].parse().ok()?,
+                            draft_fields[51].parse().ok()?, draft_fields[52].parse().ok()?,
                         ]))();
                         if let Some(v) = parsed {
                             let valid = v.iter().all(|x| x.is_finite())
                                 && v[0] > 0.0 && v[1] > 0.0 && (0.0..=1.0).contains(&v[2])
-                                && v[3] > 0.0 && v[4] > 0.0 && v[5] > 0.0
-                                && (0.0..=1.0).contains(&v[6]) && (0.0..=1.0).contains(&v[8])
-                                && v[10] > 0.0 && v[11] + v[12] + v[13] != 0.0;
+                                && v[3] >= 0.0 && v[4] >= 0.0 && v[5] > 0.0
+                                && v[6] > 0.0 && (0.0..=3.0).contains(&v[7])
+                                && (0.0..=3.0).contains(&v[8]) && (v[9] == 0.0 || v[9] == 1.0);
                             if valid {
                                 let updated = GenerationSettings {
-                                    broad:v[0], detail:v[1], island_threshold:v[2], rock_height:v[3],
-                                    mountain_size:v[4], mountain_spacing:v[5], small_group_frequency:v[6],
-                                    irregularity:v[7], regional_concentration:v[8],
-                                    warp_amount:v[9], region_scale:v[10], broad_weight:v[11],
-                                    medium_weight:v[12], detail_weight:v[13], cellular_neighbors:v[14],
+                                    mountain_size:v[0], mountain_spacing:v[1], small_group_frequency:v[2],
+                                    irregularity:v[3], regional_concentration:v[4], rock_height:v[5],
+                                    detail:v[6], large_group_frequency:v[7], medium_group_frequency:v[8],
+                                    fill_mountain_holes:v[9] >= 0.5, ..settings
                                 };
                                 match save_settings(&updated, &camera_settings) {
                                     Ok(()) => {
@@ -2428,6 +2462,9 @@ async fn main() {
                                 draft_fields[16] = settings.medium_weight.to_string();
                                 draft_fields[17] = settings.detail_weight.to_string();
                                 draft_fields[18] = settings.cellular_neighbors.to_string();
+                                draft_fields[50] = settings.large_group_frequency.to_string();
+                                draft_fields[51] = settings.medium_group_frequency.to_string();
+                                draft_fields[52] = if settings.fill_mountain_holes { "1".to_owned() } else { "0".to_owned() };
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
