@@ -1291,7 +1291,7 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
         let (_, wheel_y) = mouse_wheel();
         if wheel_y != 0.0 {
-            *scroll = (*scroll - wheel_y * row_height * 0.5).clamp(0.0, max_scroll);
+            *scroll = (*scroll - wheel_y.clamp(-1.0, 1.0) * 16.0).clamp(0.0, max_scroll);
         }
     }
 
@@ -1367,6 +1367,27 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
         }
 
         let visible_count = if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT };
+        // Recalcula após trocar de aba no mesmo frame.
+        let grouped = *biome_tab != 0;
+        let separator_height = if grouped { 28.0 } else { 0.0 };
+        let content_height = visible_count as f32 * row_height + separator_height * 3.0;
+        let viewport_height = (list_bottom - list_top).max(1.0);
+        let max_scroll = (content_height - viewport_height).max(0.0);
+        *scroll = (*scroll).clamp(0.0, max_scroll);
+        let track = Rect::new(sw - 24.0, list_top, 12.0, viewport_height);
+        if max_scroll > 0.0 {
+            let thumb_height = (viewport_height * viewport_height / content_height).max(24.0).min(viewport_height);
+            let travel = viewport_height - thumb_height;
+            if travel > 0.0 && is_mouse_button_down(MouseButton::Left) && track.contains(vec2(mx,my)) {
+                *scroll = ((my - track.y - thumb_height * 0.5) / travel).clamp(0.0,1.0) * max_scroll;
+            }
+        }
+        // Scissor recorta inclusive texto e campos parcialmente visíveis.
+        // Macroquad usa coordenadas de tela para o scissor.
+        unsafe {
+            get_internal_gl().quad_gl.scissor(Some((content_x as i32, list_top as i32,
+                (sw - content_x - 30.0).max(1.0) as i32, viewport_height as i32)));
+        }
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
                 if row == 0 {
@@ -1397,11 +1418,11 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
                 }
             }
             // Exibe o campo sempre que seu conteúdo real couber, não a margem vazia da linha.
-            if y + 2.0 < list_top || y + 46.0 > list_bottom {continue;}
+            if y + row_height <= list_top || y >= list_bottom {continue;}
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(label, content_x, y + 19.0, 19.0, WHITE);
             draw_text(description, content_x, y + 43.0, 14.0, GRAY);
-            let hover = rect.contains(vec2(mx, my));
+            let hover = my >= list_top && my < list_bottom && mx < sw - 30.0 && rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
                 if *focused == field_index { Color::from_rgba(55, 76, 101, 255) }
                 else if hover { Color::from_rgba(55, 61, 72, 255) }
@@ -1409,7 +1430,14 @@ fn draw_dev_menu(fields: &mut [String; 254], focused: &mut usize, page: &mut usi
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == field_index { SKYBLUE } else { GRAY });
             draw_text(&fields[field_index], rect.x + 10.0, rect.y + 27.0, 22.0, WHITE);
-            if clicked && rect.contains(vec2(mx, my)) { *focused = field_index; }
+            if clicked && hover { *focused = field_index; }
+        }
+        unsafe { get_internal_gl().quad_gl.scissor(None); }
+        if max_scroll > 0.0 {
+            let thumb_height = (viewport_height * viewport_height / content_height).max(24.0).min(viewport_height);
+            let thumb_y = track.y + (viewport_height - thumb_height) * (*scroll / max_scroll);
+            draw_rectangle(track.x, track.y, track.w, track.h, Color::from_rgba(39,44,54,255));
+            draw_rectangle(track.x, thumb_y, track.w, thumb_height, Color::from_rgba(110,130,154,255));
         }
     } else {
         draw_text("Debug", content_x, 58.0, 30.0, WHITE);
