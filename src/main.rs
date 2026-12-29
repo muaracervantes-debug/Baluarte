@@ -1489,16 +1489,16 @@ fn generate_chunk(
             let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
             let z = (gy as f32 + 0.5) * ROCK_GRID + jitter_z;
             let biome = sample_biome_weights(x, z);
-            let biome_chance = biome.get(Biome::Woodland) * 0.28
-                + biome.get(Biome::Swamp) * 0.20
-                + biome.get(Biome::Plains) * 0.001
-                + biome.get(Biome::Mountainous) * 0.001
-                + biome.get(Biome::Stonefield) * 0.002;
-            let tree_multiplier = biome.as_array().iter().enumerate().map(|(i, weight)| {
+            let chance = biome.as_array().iter().enumerate().map(|(i, weight)| {
                 let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
-                weight * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
+                let base_chance = match kind {
+                    Biome::Woodland => 0.28,
+                    Biome::Swamp => 0.20,
+                    Biome::Plains | Biome::Mountainous => 0.001,
+                    Biome::Stonefield => 0.002,
+                };
+                weight * base_chance * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
             }).sum::<f32>();
-            let chance = biome_chance * tree_multiplier;
             let local_x = gx - chunk_x * CHUNK_CELLS + 1;
             let local_y = gy - chunk_y * CHUNK_CELLS + 1;
             let mut blocked = false;
