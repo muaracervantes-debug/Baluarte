@@ -83,3 +83,7 @@ Montanhas: tamanho é diâmetro-base em células; distância é espaçamento reg
 ### Ocupação independente das montanhas
 
 Cada categoria de cada bioma possui ocupação de 0 a 100%. Máscaras territoriais bilineares de escala comum (128 células) usam sementes independentes e limiares calibrados por quantis amostrados. A porcentagem indica território permitido aproximado, não cobertura de rocha. A caixa envolvente da formação precisa caber integralmente na máscara; a seleção conservadora pode reduzir a aceitação de formações maiores. Zero desativa a categoria e 100 não aplica máscara. O formato anterior de 105 valores é migrado para 120 valores, preservando os demais parâmetros e atribuindo ocupação de 100%. Combinações de tamanho e ocupação intermediária com mais de 4096 blocos estimados são rejeitadas explicitamente para proteger o desempenho.
+
+### Intervalo de tamanho das montanhas
+
+Cada categoria possui mínimo e máximo inteiros positivos inclusivos. Cada candidato sorteia seu diâmetro-base por semente própria; a busca usa o máximo e a geometria e ocupação usam o valor sorteado. Contornos e união podem alterar a extensão visual final. Formatos 105/120 migram para 135 valores com mínimo e máximo iguais ao tamanho antigo arredondado; tamanho zero desativa a chance. O limite numérico 16.777.216 decorre da precisão f32; o orçamento de busca permanece aplicável.
