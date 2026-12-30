@@ -968,7 +968,7 @@ fn generate_chunk(
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
-    base_cell_cache: &mut HashMap<(i32, i32), bool>,
+    base_cell_cache: &mut generation::rocks::MountainCache,
 ) -> ChunkData {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     let water_lakes = generation::lakes::features_for_chunk(chunk_x, chunk_y, water_settings);
@@ -1422,8 +1422,8 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
                     "Tamanho mínimo (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)", "Ocupação (Média, %)", "Tamanho máximo (Média)",
                     "Tamanho mínimo (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)", "Ocupação (Grande, %)", "Tamanho máximo (Grande)",
                     "Chance de pedra isolada (%)", "Chance de árvore (%)"];
-                let descriptions = ["Diâmetro mínimo inteiro em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
-                    "Amplitude de deformação em células.","Deslocamento regional em células.","Amplitude dos detalhes em células.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%).", "Diâmetro máximo inteiro em células."];
+                let descriptions = ["Menor extensão inteira em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
+                    "Intensidade das ramificações.","Deslocamento regional em células.","Intensidade dos recortes nas bordas.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%).", "Maior extensão inteira em células."];
                 let field = if row < FORMATION_FIELDS {
                     let order=[0,8,1,2,3,4,5,6,7];
                     (row / CATEGORY_FIELDS)*CATEGORY_FIELDS + order[row % CATEGORY_FIELDS]
@@ -1653,7 +1653,7 @@ async fn main() {
             .spawn(move || {
                 // Cada worker mantém seu próprio cache para evitar contenção
                 // durante a geração paralela de chunks.
-                let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
+                let mut base_cell_cache = generation::rocks::MountainCache::default();
                 let mut cache_epoch = 0_u64;
                 loop {
                     // O mutex é liberado imediatamente após receber a tarefa;
@@ -1679,9 +1679,6 @@ async fn main() {
                         &task.biome_formations,
                         &mut base_cell_cache,
                     );
-                    if base_cell_cache.len() > 131_072 {
-                        base_cell_cache.clear();
-                    }
                     if task.epoch != worker_epoch.load(Ordering::Relaxed) {
                         continue;
                     }
