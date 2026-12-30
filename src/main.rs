@@ -1054,12 +1054,12 @@ fn generate_chunk(
     let tree_candidates = generation::trees::candidates_for_chunk(
         chunk_x, chunk_y, CHUNK_CELLS, ROCK_GRID, random01,
     );
-    let generation::composition::ComposedChunk { rocks, water_cells, trees, rock_mask } =
+    let source =
         generation::composition::compose(chunk_x, chunk_y, rock_mask, &water_lakes,
             &water_rivers, &stone_candidate_mask, tree_candidates);
 
     build_composed_chunk(chunk_x, chunk_y, settings,
-        generation::composition::ComposedChunk { rocks, water_cells, trees, rock_mask }, &MinedCells::new())
+        source, &MinedCells::new())
 }
 
 fn cell_chunk(gx: i32, gy: i32) -> (i32, i32) {
