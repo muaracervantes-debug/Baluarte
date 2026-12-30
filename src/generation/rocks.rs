@@ -1,15 +1,16 @@
 //! Formações independentes, com uma única fórmula para todos os biomas e categorias.
-use crate::{GenerationSettings, ROCK_GRID, CHUNK_CELLS, value_noise, random01};
+use crate::{GenerationSettings, ROCK_GRID, CHUNK_CELLS, value_noise, random01, hash};
 use crate::biomes::sample_biome_weights;
 use std::collections::HashMap;
 use super::{seed_for, GenerationSystem, probability_accepts};
 
-pub(crate) const CATEGORY_FIELDS: usize = 8;
+pub(crate) const CATEGORY_FIELDS: usize = 9;
 pub(crate) const FORMATION_FIELDS: usize = 3 * CATEGORY_FIELDS;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MountainSettings {
-    pub(crate) size: f32,
+    pub(crate) size_min: f32,
+    pub(crate) size_max: f32,
     pub(crate) spacing: f32,
     pub(crate) chance: f32,
     pub(crate) irregularity: f32,
@@ -25,22 +26,25 @@ pub(crate) struct BiomeFormationSettings {
 
 impl MountainSettings {
     fn values(self) -> [f32; CATEGORY_FIELDS] {
-        [self.size,self.spacing,self.chance,self.irregularity,self.concentration,self.detail,
-         if self.fill_holes {1.0} else {0.0}, self.occupancy]
+        [self.size_min,self.spacing,self.chance,self.irregularity,self.concentration,self.detail,
+         if self.fill_holes {1.0} else {0.0}, self.occupancy,self.size_max]
     }
     fn reach(self) -> f32 {
-        self.size * 0.5 + self.irregularity + self.detail + self.concentration
+        self.size_max * 0.5 + self.irregularity + self.detail + self.concentration
     }
     fn valid(self) -> bool {
         if !self.values().iter().all(|v| v.is_finite() && *v >= 0.0)
+            || self.size_min < 1.0 || self.size_max < self.size_min
+            || self.size_min.fract() != 0.0 || self.size_max.fract() != 0.0
+            || self.size_max > 16_777_216.0
             || self.chance > 100.0 || self.occupancy > 100.0 || self.spacing < 1.0 { return false; }
         // Orçamento de busca por categoria e bioma, sem alterar o valor fornecido.
         let side = (CHUNK_CELLS as f32 / self.spacing).ceil()
             + 2.0 * (self.reach() / self.spacing).ceil() + 5.0;
-        if self.chance == 0.0 || self.size == 0.0 || self.occupancy == 0.0 {return true;}
+        if self.chance == 0.0 || self.occupancy == 0.0 {return true;}
         // A máscara é verificada em blocos; rejeita configurações de custo excessivo
         // sem reduzir silenciosamente as dimensões ou a ocupação informadas.
-        let mask_side = (2.0 * (self.size * 0.5 + self.irregularity + self.detail) / OCCUPANCY_SCALE).ceil() + 3.0;
+        let mask_side = (2.0 * (self.size_max * 0.5 + self.irregularity + self.detail) / OCCUPANCY_SCALE).ceil() + 3.0;
         side * side <= 1024.0 && (self.occupancy == 100.0 || mask_side * mask_side <= 4096.0)
     }
 }
@@ -51,7 +55,7 @@ impl BiomeFormationSettings {
     pub(crate) fn from_values(v: [f32; FORMATION_FIELDS]) -> Option<Self> {
         let categories = std::array::from_fn(|i| {
             let b = i * CATEGORY_FIELDS;
-            MountainSettings { size:v[b],spacing:v[b+1],chance:v[b+2],irregularity:v[b+3],
+            MountainSettings { size_min:v[b],size_max:v[b+8],spacing:v[b+1],chance:v[b+2],irregularity:v[b+3],
                 concentration:v[b+4],detail:v[b+5],fill_holes:v[b+6] == 1.0,occupancy:v[b+7] }
         });
         if (0..3).any(|i| {let x=v[i*CATEGORY_FIELDS+6]; x != 0.0 && x != 1.0})
@@ -61,7 +65,8 @@ impl BiomeFormationSettings {
     // Conversão aproximada: o gerador antigo não possuía dimensões por categoria.
     pub(crate) fn from_legacy(v: [f32; 9]) -> Self {
         let categories = std::array::from_fn(|i| MountainSettings {
-            size: v[0] * [8.0, 24.0, 56.0][i],
+            size_min: (v[0] * [8.0, 24.0, 56.0][i]).round().max(1.0),
+            size_max: (v[0] * [8.0, 24.0, 56.0][i]).round().max(1.0),
             spacing: v[1] * 128.0,
             chance: [v[2]*100.0,v[7]*100.0/3.0,v[6]*100.0/3.0][i],
             irregularity: v[3], concentration: v[4]*8.0, detail:v[5],
@@ -108,7 +113,7 @@ fn occupancy_allows(m:Mountain,biome:usize,category:usize)->bool {
     // O quadrado envolvente é conservador: aceita a montanha inteira ou rejeita.
     // Dentro de cada bloco bilinear, os extremos estão nos quatro cantos
     // do retângulo de interseção. Não é necessário testar cada célula rochosa.
-    let radius=c.size*0.5+c.irregularity+c.detail;
+    let radius=m.size as f32*0.5+c.irregularity+c.detail;
     let min_x=(m.x-radius)/OCCUPANCY_SCALE;
     let max_x=(m.x+radius)/OCCUPANCY_SCALE;
     let min_y=(m.y-radius)/OCCUPANCY_SCALE;
@@ -133,9 +138,23 @@ fn occupancy_allows(m:Mountain,biome:usize,category:usize)->bool {
 
 #[derive(Clone, Copy)]
 struct Mountain {
-    x: f32, y: f32, seed: u32, config: MountainSettings,
+    x: f32, y: f32, seed: u32, size: u32, config: MountainSettings,
 }
 
+// Sorteio inclusivo, com rejeição para evitar viés do módulo.
+fn choose_size(c: MountainSettings, seed: u32) -> u32 {
+    let min = c.size_min as u32;
+    let max = c.size_max as u32;
+    let span = (max - min) as u64 + 1;
+    let domain = 1u64 << 32;
+    let limit = domain - domain % span;
+    let mut state = seed ^ 0xC59D_7A31;
+    loop {
+        let roll = hash(state) as u64;
+        if roll < limit { return min + (roll % span) as u32; }
+        state = state.wrapping_add(0x9E37_79B9);
+    }
+}
 fn candidate(rx:i32,ry:i32,biome:usize,category:usize,c:MountainSettings) -> Option<Mountain> {
     let seed = seed_for(GenerationSystem::Rocks,rx,ry)
         ^ ((category as u32 + 1).wrapping_mul(0x27D4EB2D))
@@ -147,7 +166,7 @@ fn candidate(rx:i32,ry:i32,biome:usize,category:usize,c:MountainSettings) -> Opt
     let x = x0 + (value_noise(x0*0.01+13.0,y0*0.01)-0.5)*2.0*c.concentration;
     let y = y0 + (value_noise(x0*0.01,y0*0.01+71.0)-0.5)*2.0*c.concentration;
     if sample_biome_weights(x*ROCK_GRID,y*ROCK_GRID).dominant() as usize != biome { return None; }
-    let mountain=Mountain {x,y,seed,config:c};
+    let mountain=Mountain {x,y,seed,size:choose_size(c,seed),config:c};
     occupancy_allows(mountain,biome,category).then_some(mountain)
 }
 
@@ -155,7 +174,7 @@ fn contains(m:Mountain,gx:i32,gy:i32) -> bool {
     let dx=gx as f32+0.5-m.x;
     let dy=gy as f32+0.5-m.y;
     let c=m.config;
-    let radius=c.size*0.5;
+    let radius=m.size as f32*0.5;
     let reach=radius+c.irregularity+c.detail;
     if dx.abs()>reach || dy.abs()>reach {return false;}
     let d2=dx*dx+dy*dy;
@@ -182,7 +201,7 @@ pub(crate) fn mask_for_chunk(
     let mut mask=vec![false;W*W];
     for (biome,f) in formations.iter().enumerate() {
         for (category,&c) in f.categories.iter().enumerate() {
-            if c.chance==0.0 || c.size==0.0 || c.occupancy==0.0 {continue;}
+            if c.chance==0.0 || c.occupancy==0.0 {continue;}
             let margin=c.reach()+2.0;
             let min_x=((ox as f32-margin)/c.spacing).floor() as i32;
             let max_x=((ox as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
@@ -191,7 +210,7 @@ pub(crate) fn mask_for_chunk(
             for ry in min_y..=max_y {
                 for rx in min_x..=max_x {
                     let Some(m)=candidate(rx,ry,biome,category,c) else {continue;};
-                    let reach=c.size*0.5+c.irregularity+c.detail;
+                    let reach=m.size as f32*0.5+c.irregularity+c.detail;
                     if m.x+reach<ox as f32-2.0 || m.x-reach>ox as f32+CHUNK_CELLS as f32+2.0
                         || m.y+reach<oy as f32-2.0 || m.y-reach>oy as f32+CHUNK_CELLS as f32+2.0 {continue;}
                     // Preenchimento individual, com halo para manter consistência entre chunks.
@@ -223,12 +242,12 @@ pub(crate) fn mask_for_chunk(
 mod tests {
     use super::*;
     fn config(size:f32)->MountainSettings {
-        MountainSettings{size,spacing:100.0,chance:100.0,irregularity:0.0,concentration:0.0,detail:0.0,fill_holes:true,occupancy:100.0}
+        MountainSettings{size_min:size,size_max:size,spacing:100.0,chance:100.0,irregularity:0.0,concentration:0.0,detail:0.0,fill_holes:true,occupancy:100.0}
     }
     #[test]
     fn size_is_absolute_and_category_independent() {
-        let small=Mountain{x:0.5,y:0.5,seed:1,config:config(10.0)};
-        let large=Mountain{config:config(5.0),..small};
+        let small=Mountain{x:0.5,y:0.5,seed:1,size:10,config:config(10.0)};
+        let large=Mountain{size:5,config:config(5.0),..small};
         assert!(contains(small,4,0));
         assert!(!contains(large,4,0));
     }
@@ -239,7 +258,7 @@ mod tests {
     }
     #[test]
     fn occupancy_endpoints_and_monotonicity() {
-        let mut m=Mountain{x:100.0,y:200.0,seed:1,config:config(10.0)};
+        let mut m=Mountain{x:100.0,y:200.0,seed:1,size:10,config:config(10.0)};
         m.config.occupancy=0.0;
         assert!(!occupancy_allows(m,0,0));
         let mut accepted=false;
@@ -260,6 +279,31 @@ mod tests {
         let mut invalid=f.values();
         invalid[7]=101.0;
         assert!(BiomeFormationSettings::from_values(invalid).is_none());
+    }
+    #[test]
+    fn size_range_is_inclusive_deterministic_and_varied() {
+        let mut c=config(40.0);
+        c.size_max=80.0;
+        let mut seen=[false;41];
+        for seed in 0..10000 {
+            let size=choose_size(c,seed);
+            assert!((40..=80).contains(&size));
+            assert_eq!(size,choose_size(c,seed));
+            seen[(size-40) as usize]=true;
+        }
+        assert!(seen.iter().all(|v|*v));
+        c.size_max=40.0;
+        assert_eq!(choose_size(c,123),40);
+    }
+    #[test]
+    fn invalid_size_ranges_are_rejected() {
+        let f=BiomeFormationSettings{categories:[config(40.0);3]};
+        for (min,max) in [(0.0,80.0),(-1.0,80.0),(40.5,80.0),(40.0,80.5),(80.0,40.0)] {
+            let mut values=f.values();
+            values[0]=min;
+            values[8]=max;
+            assert!(BiomeFormationSettings::from_values(values).is_none());
+        }
     }
     #[test]
     fn settings_round_trip() {
