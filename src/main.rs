@@ -409,7 +409,6 @@ type MinedCells = HashMap<(i32, i32), HashSet<(i32, i32)>>;
 
 struct Chunk {
     source: generation::composition::ComposedChunk,
-    mined: bool,
     // O chão é independente das formações rochosas e recebe as cores dos biomas.
     ground_mesh: Mesh,
     // Uma malha por nível de detalhe: terreno elevado e água compartilham o mesmo draw call.
@@ -445,7 +444,6 @@ impl CpuMesh {
 
 struct ChunkData {
     source: generation::composition::ComposedChunk,
-    mined: bool,
     ground_mesh: CpuMesh,
     mesh: CpuMesh,
     water_mesh: CpuMesh,
@@ -482,7 +480,6 @@ impl ChunkData {
 
         Chunk {
             source: self.source,
-            mined: self.mined,
             ground_mesh: self.ground_mesh.into_mesh(),
             mesh: near_mesh.into_mesh(),
             medium_mesh: medium_mesh.into_mesh(),
@@ -889,6 +886,7 @@ fn build_lod_rock_mesh(
     chunk_y: i32,
     settings: &GenerationSettings,
     stride: i32,
+    mined_cells: Option<&HashSet<(i32, i32)>>,
 ) -> CpuMesh {
     // Acumula as cores diretamente por bloco. A versão anterior criava
     // um Vec<Color> para cada bloco, gerando muitas alocações pequenas em
@@ -904,9 +902,26 @@ fn build_lod_rock_mesh(
         sums.3 += 1;
     }
 
+    // Somente blocos que contêm células mineradas precisam de geometria
+    // individual. Os demais conservam exatamente a simplificação original.
+    let mut damaged_counts: HashMap<(i32, i32), usize> = HashMap::new();
+    if let Some(cells) = mined_cells {
+        for &(gx, gy) in cells {
+            let bx = (gx - chunk_x * CHUNK_CELLS).div_euclid(stride);
+            let by = (gy - chunk_y * CHUNK_CELLS).div_euclid(stride);
+            *damaged_counts.entry((bx, by)).or_insert(0) += 1;
+        }
+    }
     let minimum_cells = (stride * stride + 1) / 2;
+    let mut detailed_blocks = HashSet::new();
     let mut blocks = HashMap::with_capacity(color_sums.len());
     for (key, (red, green, blue, count)) in color_sums {
+        if let Some(&removed) = damaged_counts.get(&key) {
+            if count + removed >= minimum_cells as usize {
+                detailed_blocks.insert(key);
+            }
+            continue;
+        }
         if count < minimum_cells as usize { continue; }
         let count = count as f32;
         blocks.insert(key, Color::new(red / count, green / count, blue / count, 1.0));
@@ -939,6 +954,43 @@ fn build_lod_rock_mesh(
         }
         if !blocks.contains_key(&(bx, by + 1)) {
             add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+        }
+    }
+    if !detailed_blocks.is_empty() {
+        let mut detailed_cells = HashMap::new();
+        for rock in rocks {
+            let (gx, gy) = rock_cell(rock);
+            let lx = gx - chunk_x * CHUNK_CELLS;
+            let ly = gy - chunk_y * CHUNK_CELLS;
+            if detailed_blocks.contains(&(lx / stride, ly / stride)) {
+                detailed_cells.insert((lx, ly), rock.color);
+            }
+        }
+        for (&(lx, ly), &color) in &detailed_cells {
+            let x0 = (chunk_x * CHUNK_CELLS + lx) as f32 * ROCK_GRID;
+            let z0 = (chunk_y * CHUNK_CELLS + ly) as f32 * ROCK_GRID;
+            let x1 = x0 + ROCK_GRID;
+            let z1 = z0 + ROCK_GRID;
+            let top = settings.rock_height;
+            add_quad(&mut mesh, [vec3(x0, top, z0), vec3(x0, top, z1),
+                vec3(x1, top, z1), vec3(x1, top, z0)], color);
+            let side = Color::new(color.r * 0.62, color.g * 0.62, color.b * 0.62, color.a);
+            let occupied = |x: i32, y: i32| {
+                detailed_cells.contains_key(&(x, y)) ||
+                    blocks.contains_key(&(x.div_euclid(stride), y.div_euclid(stride)))
+            };
+            if !occupied(lx - 1, ly) {
+                add_quad(&mut mesh, [vec3(x0, 0.0, z0), vec3(x0, 0.0, z1), vec3(x0, top, z1), vec3(x0, top, z0)], side);
+            }
+            if !occupied(lx + 1, ly) {
+                add_quad(&mut mesh, [vec3(x1, 0.0, z1), vec3(x1, 0.0, z0), vec3(x1, top, z0), vec3(x1, top, z1)], side);
+            }
+            if !occupied(lx, ly - 1) {
+                add_quad(&mut mesh, [vec3(x1, 0.0, z0), vec3(x0, 0.0, z0), vec3(x0, top, z0), vec3(x1, top, z0)], side);
+            }
+            if !occupied(lx, ly + 1) {
+                add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+            }
         }
     }
     mesh
@@ -1030,11 +1082,11 @@ fn build_composed_chunk(
     let mut ground_mesh = build_ground_mesh(chunk_x, chunk_y);
     let mut rock_mask = source.rock_mask.clone();
     let mut rocks = Vec::with_capacity(source.rocks.len());
-    let mut has_mined = false;
+    let mut removed_cells = HashSet::new();
     for rock in &source.rocks {
         let (gx, gy) = rock_cell(rock);
         if is_mined(mined, gx, gy) {
-            has_mined = true;
+            removed_cells.insert((gx, gy));
             let x = gx as f32 * ROCK_GRID;
             let z = gy as f32 * ROCK_GRID;
             let shade = rock.color.r * 0.88;
@@ -1062,13 +1114,13 @@ fn build_composed_chunk(
     let mut mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     mesh.append(build_tree_mesh(&trees, 0));
     let water_mesh = build_water_mesh(&water_cells);
-    let mut medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    let mut medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2, Some(&removed_cells));
     medium_mesh.append(build_tree_mesh(&trees, 1));
     let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
-    let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4, Some(&removed_cells));
     far_mesh.append(build_tree_mesh(&trees, 2));
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
-    ChunkData { source, mined: has_mined, ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
+    ChunkData { source, ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
@@ -1256,6 +1308,33 @@ fn mine_cell(
 #[cfg(test)]
 mod mining_tests {
     use super::*;
+
+    #[test]
+    fn lod_does_not_cover_mined_cell() {
+        let settings = GenerationSettings::default();
+        for stride in [2, 4] {
+            let mut rocks = Vec::new();
+            for y in 0..stride {
+                for x in 0..stride {
+                    if (x, y) == (0, 0) { continue; }
+                    rocks.push(Rock {
+                        position: vec2((x as f32 + 0.5) * ROCK_GRID, (y as f32 + 0.5) * ROCK_GRID),
+                        color: GRAY,
+                    });
+                }
+            }
+            let removed = HashSet::from([(0, 0)]);
+            let mesh = build_lod_rock_mesh(&rocks, 0, 0, &settings, stride, Some(&removed));
+            let tops: Vec<_> = mesh.vertices.chunks_exact(4)
+                .filter(|quad| quad.iter().all(|v| v.position.y == settings.rock_height))
+                .collect();
+            assert_eq!(tops.len(), (stride * stride - 1) as usize);
+            for quad in tops {
+                assert!(quad.iter().all(|v| v.position.x >= ROCK_GRID) ||
+                        quad.iter().all(|v| v.position.z >= ROCK_GRID));
+            }
+        }
+    }
 
     #[test]
     fn mined_cells_are_chunk_local_including_negative_coordinates() {
@@ -2104,7 +2183,7 @@ async fn main() {
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
                 if VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed) {
-                    let mesh = if chunk.mined || zoom >= performance.lod_near {
+                    let mesh = if zoom >= performance.lod_near {
                         &chunk.mesh
                     } else if zoom >= performance.lod_medium {
                         &chunk.medium_mesh
