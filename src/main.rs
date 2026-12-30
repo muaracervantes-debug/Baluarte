@@ -1221,14 +1221,21 @@ fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormati
     } else {
         for i in 0..5 {
             let mut values=fallback.values();
-            if v.len()==105 {
-                // Formato anterior: sete parâmetros por categoria. Mantém todos
-                // os valores e libera 100% do território por padrão.
+            if v.len()==105 || v.len()==120 {
+                let old_stride=if v.len()==105 {7} else {8};
                 for category in 0..3 {
-                    let old=(i*3+category)*7;
+                    let old=(i*3+category)*old_stride;
                     let new=category*CATEGORY_FIELDS;
-                    values[new..new+7].copy_from_slice(&v[old..old+7]);
-                    values[new+7]=100.0;
+                    values[new..new+old_stride].copy_from_slice(&v[old..old+old_stride]);
+                    if old_stride==7 { values[new+7]=100.0; }
+                    let size=v[old];
+                    if size.is_finite() && size>=0.0 {
+                        let integer=size.round().max(1.0);
+                        values[new]=integer;
+                        values[new+8]=integer;
+                        if size==0.0 {values[new+2]=0.0;}
+                        if integer!=size {eprintln!("Tamanho antigo {size} migrado para {integer}: bioma {i}, categoria {category}");}
+                    } else {values[new+8]=size;}
                 }
             } else {
                 for j in 0..FORMATION_FIELDS {
@@ -1411,15 +1418,19 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
                 let biome_index = *biome_tab - 1;
                 let base = biome_field_base(biome_index);
                 let labels = [
-                    "Tamanho (Pequena)", "Distância (Pequena)", "Chance (Pequena, %)", "Irregularidade (Pequena)", "Concentração (Pequena)", "Detalhamento (Pequena)", "Preencher buracos (Pequena)", "Ocupação (Pequena, %)",
-                    "Tamanho (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)", "Ocupação (Média, %)",
-                    "Tamanho (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)", "Ocupação (Grande, %)",
+                    "Tamanho mínimo (Pequena)", "Distância (Pequena)", "Chance (Pequena, %)", "Irregularidade (Pequena)", "Concentração (Pequena)", "Detalhamento (Pequena)", "Preencher buracos (Pequena)", "Ocupação (Pequena, %)", "Tamanho máximo (Pequena)",
+                    "Tamanho mínimo (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)", "Ocupação (Média, %)", "Tamanho máximo (Média)",
+                    "Tamanho mínimo (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)", "Ocupação (Grande, %)", "Tamanho máximo (Grande)",
                     "Chance de pedra isolada (%)", "Chance de árvore (%)"];
-                let descriptions = ["Diâmetro-base em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
-                    "Amplitude de deformação em células.","Deslocamento regional em células.","Amplitude dos detalhes em células.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%)."];
-                let description = if row < FORMATION_FIELDS {descriptions[row % CATEGORY_FIELDS]}
+                let descriptions = ["Diâmetro mínimo inteiro em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
+                    "Amplitude de deformação em células.","Deslocamento regional em células.","Amplitude dos detalhes em células.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%).", "Diâmetro máximo inteiro em células."];
+                let field = if row < FORMATION_FIELDS {
+                    let order=[0,8,1,2,3,4,5,6,7];
+                    (row / CATEGORY_FIELDS)*CATEGORY_FIELDS + order[row % CATEGORY_FIELDS]
+                } else {row};
+                let description = if field < FORMATION_FIELDS {descriptions[field % CATEGORY_FIELDS]}
                     else {"Chance por oportunidade (0 a 100%), antes das colisões."};
-                (base+row,labels[row],description)
+                (base+field,labels[field],description)
             };
             let group = if grouped { row / CATEGORY_FIELDS } else { 0 };
             let y = list_top + row as f32 * row_height + group as f32 * separator_height - *scroll;
@@ -1972,7 +1983,7 @@ async fn main() {
                                 menu_status = "Valores invalidos: tamanho dos biomas > 0; altura > 0; confira os limites dos parametros e densidades (0-100%).".to_owned();
                             }
                         } else {
-                            menu_status = "Confira chances e ocupacoes 0-100, distancias >= 1 e custo de busca das montanhas.".to_owned();
+                            menu_status = "Confira tamanhos inteiros positivos (min <= max), chances/ocupacoes 0-100 e custo de busca.".to_owned();
                         }
                     } else {
                         let parsed: Option<[f32; 4]> = (|| Some([
