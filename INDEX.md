@@ -87,3 +87,5 @@ Cada categoria de cada bioma possui ocupação de 0 a 100%. Máscaras territoria
 ### Intervalo de tamanho das montanhas
 
 Cada categoria possui mínimo e máximo inteiros positivos inclusivos. Cada candidato sorteia seu diâmetro-base por semente própria; a busca usa o máximo e a geometria e ocupação usam o valor sorteado. Contornos e união podem alterar a extensão visual final. Formatos 105/120 migram para 135 valores com mínimo e máximo iguais ao tamanho antigo arredondado; tamanho zero desativa a chance. O limite numérico 16.777.216 decorre da precisão f32; o orçamento de busca permanece aplicável.
+
+A grade de medição do Tab (15×15 células) é projetada do plano do chão para a tela após a renderização 3D, com a mesma escala da câmera vertical. Não sofre oclusão por elementos naturais e permanece alinhada à grade global, acompanhando o zoom.
