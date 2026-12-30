@@ -1701,7 +1701,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
             if clicked && hover {*ore_tab=i; *scroll=0.0; *focused=ORE_FIELD_BASE+i*2;}
         }
         let labels=["Raio base","Frequência (%)"];
-        let descriptions=["Raio em células; 0 desativa o minério.","Chance por região de 24x24 células; 0 desativa."];
+        let descriptions=["Raio em células; 0 desativa o minério.","Chance por região de 16x16 células; 0 desativa."];
         for i in 0..2 {
             let index=ORE_FIELD_BASE+*ore_tab*2+i;
             let y=list_top+i as f32*row_height-*scroll;
