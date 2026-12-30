@@ -1091,8 +1091,6 @@ fn update_loaded_chunks(
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
-    let visible_count = ((max_x - min_x + 1) as usize)
-        .saturating_mul((max_y - min_y + 1) as usize);
 
     for y in min_y..=max_y {
         for x in min_x..=max_x {
@@ -1680,7 +1678,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     }
 
     if *page == 3 && !status.is_empty() {
-        draw_text(status,content_x,sh-12.0,14.0,YELLOW);
+        draw_text(status.as_str(),content_x,sh-12.0,14.0,YELLOW);
     }
     if *page != 3 {
     for ch in std::iter::from_fn(get_char_pressed) {
@@ -1694,7 +1692,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 29.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
     draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 29.0, 21.0, WHITE);
-    if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 14.0, YELLOW); }
+    if !status.is_empty() { draw_text(status.as_str(), content_x, sh - 12.0, 14.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
     }
@@ -1712,8 +1710,6 @@ fn draw_performance_overlay(
     zoom: f32,
     debug_options: &[bool; 8],
 ) {
-    let left = 12.0;
-    let top = 12.0;
     let line_height = 21.0;
     let ram_percentage = if memory_total_mb > 0.0 {
         (memory_used_mb / memory_total_mb * 100.0).clamp(0.0, 100.0)
@@ -1838,9 +1834,9 @@ async fn main() {
     let mut water_settings=std::array::from_fn(|i| load_water_settings_from_section(water_settings_section(i), initial_water_settings));
     let mut biome_size = load_biome_size();
     set_biome_size(biome_size);
-    let mut stone_density = load_scattered_stone_density();
+    let stone_density = load_scattered_stone_density();
     set_scattered_stone_density(stone_density);
-    let mut trees_density = load_tree_density();
+    let trees_density = load_tree_density();
     set_tree_density(trees_density);
     let (initial_stone_densities, initial_tree_densities) = load_biome_natural_densities();
     for i in 0..5 {
