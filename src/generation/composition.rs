@@ -111,11 +111,11 @@ pub(crate) fn compose(
 }
 
 // Depósitos em coordenadas globais, independentes das fronteiras dos chunks.
-// Cada região de 24x24 pode conter um centro por tipo de minério.
+// Cada região de 16x16 pode conter um centro por tipo de minério.
 pub(crate) mod ores {
     use crate::{CHUNK_CELLS, ROCK_GRID, Rock, random01};
 
-    const REGION: i32 = 24;
+    const REGION: i32 = 16;
     const ORE_SEED: u32 = 0x0AE5_2026;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
