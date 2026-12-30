@@ -1864,25 +1864,36 @@ async fn main() {
             }
         }
 
-        // Grade 15x15 em coordenadas do mundo, alinhada às células de geração.
-        // O centro acompanha a câmera; o tamanho visual muda com o zoom.
+        set_default_camera();
+        // Grade 15x15 projetada do plano do chão para a tela, sem teste de
+        // profundidade. A projeção usa a mesma câmera vertical e o mesmo
+        // FOV do mundo: mantém a escala real e não depende da altura das pedras.
         if show_performance && debug_options[8] {
-            let line_color = Color::from_rgba(0, 0, 0, 150);
+            let line_color = Color::from_rgba(0, 0, 0, 220);
             let center_cell_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID;
             let center_cell_y = (camera_center.y / ROCK_GRID).floor() * ROCK_GRID;
             let min_x = center_cell_x - ROCK_GRID * 7.0;
             let max_x = min_x + ROCK_GRID * 15.0;
             let min_y = center_cell_y - ROCK_GRID * 7.0;
             let max_y = min_y + ROCK_GRID * 15.0;
+            let pixels_per_unit = screen_height() / (2.0 * half_view_height);
+            let project = |x: f32, z: f32| {
+                vec2(
+                    screen_width() * 0.5 + (x - camera_center.x) * pixels_per_unit,
+                    screen_height() * 0.5 + (z - camera_center.y) * pixels_per_unit,
+                )
+            };
             for i in 0..=15 {
                 let x = min_x + i as f32 * ROCK_GRID;
                 let y = min_y + i as f32 * ROCK_GRID;
-                draw_line_3d(vec3(x, 0.5, min_y), vec3(x, 0.5, max_y), line_color);
-                draw_line_3d(vec3(min_x, 0.5, y), vec3(max_x, 0.5, y), line_color);
+                let a = project(x, min_y);
+                let b = project(x, max_y);
+                let c = project(min_x, y);
+                let d = project(max_x, y);
+                draw_line(a.x, a.y, b.x, b.y, 1.0, line_color);
+                draw_line(c.x, c.y, d.x, d.y, 1.0, line_color);
             }
         }
-
-        set_default_camera();
         if show_performance {
             if last_system_refresh.elapsed() >= Duration::from_millis(500) {
                 system_info.refresh_cpu();
