@@ -1309,6 +1309,52 @@ const PERFORMANCE_FIELD_BASE:usize=139+5*BIOME_FIELD_COUNT;
 const DEV_FIELD_COUNT:usize=PERFORMANCE_FIELD_BASE+6;
 fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 
+// Preferências do Debug, independentes da visibilidade temporária do Tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DebugSettings {
+    indicators: [bool;9],
+    visualize_biomes: bool,
+    visualize_natural_elements: bool,
+}
+impl Default for DebugSettings {
+    fn default()->Self {
+        Self {indicators:[true;9],visualize_biomes:false,visualize_natural_elements:true}
+    }
+}
+const DEBUG_INDICATOR_KEYS:[&str;9]=[
+    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid"
+];
+impl DebugSettings {
+    fn parse(contents:&str)->Self {
+        let mut result=Self::default();
+        for line in contents.lines() {
+            let Some((key,value))=line.split_once('=') else {continue;};
+            let value=match value.trim() {"1"|"true"=>true,"0"|"false"=>false,_=>continue};
+            let key=key.trim();
+            if let Some(index)=DEBUG_INDICATOR_KEYS.iter().position(|&name|name==key) {
+                result.indicators[index]=value;
+            } else if key=="visualize_biomes" {result.visualize_biomes=value;}
+            else if key=="visualize_natural_elements" {result.visualize_natural_elements=value;}
+        }
+        result
+    }
+    fn serialize(self)->String {
+        let mut out=String::new();
+        for (key,value) in DEBUG_INDICATOR_KEYS.iter().zip(self.indicators) {
+            out.push_str(&format!("{key}={}\n",u8::from(value)));
+        }
+        out.push_str(&format!("visualize_biomes={}\nvisualize_natural_elements={}\n",
+            u8::from(self.visualize_biomes),u8::from(self.visualize_natural_elements)));
+        out
+    }
+}
+fn load_debug_settings()->DebugSettings {
+    read_settings_section("debug").map(|contents|DebugSettings::parse(&contents)).unwrap_or_default()
+}
+fn save_debug_settings(settings:DebugSettings)->std::io::Result<()> {
+    write_settings_section("debug",&settings.serialize())
+}
+
 enum MenuAction { None, Save, Reset }
 
 fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
@@ -1633,6 +1679,9 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         }
     }
 
+    if *page == 3 && !status.is_empty() {
+        draw_text(status,content_x,sh-12.0,14.0,YELLOW);
+    }
     if *page != 3 {
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
@@ -1710,6 +1759,14 @@ fn draw_performance_overlay(
 async fn main() {
     if let Err(error) = migrate_legacy_settings() {
         eprintln!("Nao foi possivel migrar as configuracoes antigas: {error}");
+    }
+    let mut saved_debug=load_debug_settings();
+    // Inicializa as flags antes de iniciar os workers ou solicitar chunks.
+    VISUALIZE_BIOMES.store(saved_debug.visualize_biomes,Ordering::Relaxed);
+    VISUALIZE_NATURAL_ELEMENTS.store(saved_debug.visualize_natural_elements,Ordering::Relaxed);
+    // Cria a seção inclusive na primeira execução, preservando as demais.
+    if let Err(error)=save_debug_settings(saved_debug) {
+        eprintln!("Nao foi possivel salvar as preferencias do Debug: {error}");
     }
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
@@ -1799,7 +1856,7 @@ async fn main() {
     let mut target_zoom = zoom;
     let mut paused = false;
     let mut show_performance = false;
-    let mut debug_options = [true; 9];
+    let mut debug_options = saved_debug.indicators;
     let mut system_info = sysinfo::System::new();
     let mut gpu_counter = GpuUsageCounter::new();
     let mut gpu_usage = None;
@@ -1846,8 +1903,8 @@ async fn main() {
     let mut biome_tab = 0usize;
     let mut water_tab = 0usize;
     let mut debug_tab = 0usize;
-    let mut visualize_biomes = false;
-    let mut visualize_natural_elements = true;
+    let mut visualize_biomes = saved_debug.visualize_biomes;
+    let mut visualize_natural_elements = saved_debug.visualize_natural_elements;
     let mut menu_status = String::new();
 
     loop {
@@ -1995,6 +2052,22 @@ async fn main() {
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let current_debug=DebugSettings{indicators:debug_options,visualize_biomes,visualize_natural_elements};
+            if current_debug!=saved_debug {
+                match save_debug_settings(current_debug) {
+                    Ok(())=>{saved_debug=current_debug;}
+                    Err(error)=>{
+                        eprintln!("Nao foi possivel salvar as preferencias do Debug: {error}");
+                        menu_status=format!("Falha ao salvar Debug: {error}");
+                        // Não confirma uma alteração que não foi gravada.
+                        debug_options=saved_debug.indicators;
+                        visualize_biomes=saved_debug.visualize_biomes;
+                        visualize_natural_elements=saved_debug.visualize_natural_elements;
+                        VISUALIZE_BIOMES.store(visualize_biomes,Ordering::Relaxed);
+                        VISUALIZE_NATURAL_ELEMENTS.store(visualize_natural_elements,Ordering::Relaxed);
+                    }
+                }
+            }
             match action {
                 MenuAction::Save => {
                     if selected_page == 5 {
@@ -2214,5 +2287,23 @@ mod performance_settings_tests {
         assert!(PerformanceSettings::parse(&["0","8","5","0.45","0.18","2"]).is_none());
         assert!(PerformanceSettings::parse(&["8","8","-1","0.45","0.18","2"]).is_none());
         assert!(PerformanceSettings::parse(&["8","8","5","0.18","0.45","2"]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod debug_settings_tests {
+    use super::*;
+    #[test]
+    fn all_toggles_round_trip() {
+        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false],visualize_biomes:true,visualize_natural_elements:false};
+        assert_eq!(DebugSettings::parse(&value.serialize()),value);
+    }
+    #[test]
+    fn missing_and_invalid_keys_keep_defaults() {
+        let value=DebugSettings::parse("grid=0\nfps=invalid\nvisualize_biomes=1\nunknown=0\n");
+        assert!(!value.indicators[8]);
+        assert!(value.indicators[0]);
+        assert!(value.visualize_biomes);
+        assert!(value.visualize_natural_elements);
     }
 }
