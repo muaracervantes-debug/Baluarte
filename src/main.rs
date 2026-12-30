@@ -1078,6 +1078,26 @@ fn is_mined(mined: &MinedCells, gx: i32, gy: i32) -> bool {
     mined.get(&cell_chunk(gx, gy)).is_some_and(|cells| cells.contains(&(gx, gy)))
 }
 
+// A máscara de minérios usa a mesma grade local da composição original.
+fn ore_at_cell(ores: &[Option<generation::composition::ores::Ore>], gx: i32, gy: i32)
+    -> Option<generation::composition::ores::Ore>
+{
+    let index = (gy.rem_euclid(CHUNK_CELLS) * CHUNK_CELLS
+        + gx.rem_euclid(CHUNK_CELLS)) as usize;
+    ores.get(index).copied().flatten()
+}
+
+fn mined_ground_color(rock_color: Color, ore: Option<generation::composition::ores::Ore>) -> Color {
+    if let Some(kind) = ore {
+        if let Some(setting) = DEFAULT_ORES.iter().find(|setting| setting.ore == kind) {
+            let [r, g, b] = setting.color;
+            return Color::from_rgba(r, g, b, 255);
+        }
+    }
+    let shade = rock_color.r * 0.88;
+    Color::new(shade, shade, shade, 1.0)
+}
+
 fn build_composed_chunk(
     chunk_x: i32, chunk_y: i32, settings: &GenerationSettings,
     source: generation::composition::ComposedChunk, mined: &MinedCells,
@@ -1092,11 +1112,11 @@ fn build_composed_chunk(
             removed_cells.insert((gx, gy));
             let x = gx as f32 * ROCK_GRID;
             let z = gy as f32 * ROCK_GRID;
-            let shade = rock.color.r * 0.88;
+            let color = mined_ground_color(rock.color, ore_at_cell(&source.ores, gx, gy));
             add_quad(&mut ground_mesh, [
                 vec3(x, -0.9, z), vec3(x, -0.9, z + ROCK_GRID),
                 vec3(x + ROCK_GRID, -0.9, z + ROCK_GRID), vec3(x + ROCK_GRID, -0.9, z),
-            ], Color::new(shade, shade, shade, 1.0));
+            ], color);
         } else {
             rocks.push(rock.clone());
         }
@@ -1313,6 +1333,25 @@ fn mine_cell(
 #[cfg(test)]
 mod mining_tests {
     use super::*;
+
+    #[test]
+    fn mined_ground_uses_ore_color_or_dark_gray() {
+        use generation::composition::ores::Ore;
+        let rock = Color::new(0.4, 0.4, 0.42, 1.0);
+        let gray = mined_ground_color(rock, None);
+        assert!((gray.r - 0.352).abs() < 0.00001);
+        assert_eq!(gray.r, gray.g);
+        assert_eq!(gray.g, gray.b);
+        for setting in DEFAULT_ORES {
+            let [r, g, b] = setting.color;
+            assert!(same_color(mined_ground_color(rock, Some(setting.ore)),
+                Color::from_rgba(r, g, b, 255)));
+        }
+        let mut ores = vec![None; (CHUNK_CELLS * CHUNK_CELLS) as usize];
+        ores[(CHUNK_CELLS * CHUNK_CELLS - 1) as usize] = Some(Ore::Gold);
+        assert_eq!(ore_at_cell(&ores, -1, -1), Some(Ore::Gold));
+        assert_eq!(ore_at_cell(&ores, -2, -1), None);
+    }
 
     #[test]
     fn lod_does_not_cover_mined_cell() {
