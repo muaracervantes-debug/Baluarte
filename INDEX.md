@@ -97,3 +97,7 @@ O formato individual usa distorção espacial, ruído multiescala assimétrico e
 ### Menu Desempenho
 
 A seção `performance` do arquivo unificado armazena seis controles: chunks integrados por frame (8), tarefas em voo (8), retenção fora da tela em segundos (5), limiar de zoom para LOD completo (0.45), limiar para LOD médio (0.18) e threads de geração (2). Os cinco primeiros aplicam imediatamente, sem regenerar o mundo; threads exigem reinício e são validadas pelo número de processadores lógicos disponíveis, com mínimo de capacidade para o padrão de duas threads. Os valores de zoom e os limites de chunks são independentes. O limite de integração é um teto e não garante que os workers forneçam tantos resultados a cada frame.
+
+### Preferências do Debug
+
+A seção `debug` do arquivo unificado guarda por chave as nove opções de indicadores (FPS, CPU, GPU, RAM, coordenadas X/Y, chunks, zoom e grid), além de visualização de biomas e de elementos naturais. Cada mudança é gravada automaticamente; chaves ausentes ou inválidas usam o padrão individual. As flags de visualização são carregadas antes dos workers. A visibilidade temporária do painel pelo Tab não é uma preferência do menu e continua independente.
