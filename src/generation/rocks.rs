@@ -30,7 +30,7 @@ impl MountainSettings {
          if self.fill_holes {1.0} else {0.0}, self.occupancy,self.size_max]
     }
     fn reach(self) -> f32 {
-        self.size_max * 0.5 + self.irregularity + self.detail + self.concentration
+        self.size_max * 0.5 + self.concentration + 1.0
     }
     fn valid(self) -> bool {
         if !self.values().iter().all(|v| v.is_finite() && *v >= 0.0)
@@ -44,8 +44,9 @@ impl MountainSettings {
         if self.chance == 0.0 || self.occupancy == 0.0 {return true;}
         // A máscara é verificada em blocos; rejeita configurações de custo excessivo
         // sem reduzir silenciosamente as dimensões ou a ocupação informadas.
-        let mask_side = (2.0 * (self.size_max * 0.5 + self.irregularity + self.detail) / OCCUPANCY_SCALE).ceil() + 3.0;
-        side * side <= 1024.0 && (self.occupancy == 100.0 || mask_side * mask_side <= 4096.0)
+        let mask_side = (self.size_max / OCCUPANCY_SCALE).ceil() + 3.0;
+        side * side <= 1024.0 && self.size_max * self.size_max <= SHAPE_CELL_BUDGET as f32
+            && (self.occupancy == 100.0 || mask_side * mask_side <= 4096.0)
     }
 }
 impl BiomeFormationSettings {
@@ -113,11 +114,11 @@ fn occupancy_allows(m:Mountain,biome:usize,category:usize)->bool {
     // O quadrado envolvente é conservador: aceita a montanha inteira ou rejeita.
     // Dentro de cada bloco bilinear, os extremos estão nos quatro cantos
     // do retângulo de interseção. Não é necessário testar cada célula rochosa.
-    let radius=m.size as f32*0.5+c.irregularity+c.detail;
-    let min_x=(m.x-radius)/OCCUPANCY_SCALE;
-    let max_x=(m.x+radius)/OCCUPANCY_SCALE;
-    let min_y=(m.y-radius)/OCCUPANCY_SCALE;
-    let max_y=(m.y+radius)/OCCUPANCY_SCALE;
+    let (left,top)=shape_origin(m);
+    let min_x=left as f32/OCCUPANCY_SCALE;
+    let max_x=(left as f32+m.size as f32)/OCCUPANCY_SCALE;
+    let min_y=top as f32/OCCUPANCY_SCALE;
+    let max_y=(top as f32+m.size as f32)/OCCUPANCY_SCALE;
     for y in min_y.floor() as i32..=max_y.floor() as i32 {
         for x in min_x.floor() as i32..=max_x.floor() as i32 {
             let u0=(min_x-x as f32).max(0.0);
@@ -170,32 +171,144 @@ fn candidate(rx:i32,ry:i32,biome:usize,category:usize,c:MountainSettings) -> Opt
     occupancy_allows(mountain,biome,category).then_some(mountain)
 }
 
-fn contains(m:Mountain,gx:i32,gy:i32) -> bool {
-    let dx=gx as f32+0.5-m.x;
-    let dy=gy as f32+0.5-m.y;
-    let c=m.config;
-    let radius=m.size as f32*0.5;
-    let reach=radius+c.irregularity+c.detail;
-    if dx.abs()>reach || dy.abs()>reach {return false;}
-    let d2=dx*dx+dy*dy;
-    if d2>reach*reach {return false;}
-    let core=(radius-c.irregularity-c.detail).max(0.0);
-    if d2<=core*core {return true;}
-    let angle=dy.atan2(dx);
-    let phase=random01(m.seed.wrapping_add(3))*std::f32::consts::TAU;
-    let outline=(angle*3.0+phase).sin()*c.irregularity;
-    let detail=(value_noise(dx*0.35+phase,dy*0.35-phase)-0.5)*2.0*c.detail;
-    let edge=(radius+outline+detail).max(0.0);
-    d2<=edge*edge
+// Orçamento explícito da máscara individual e do cache por worker.
+const SHAPE_CELL_BUDGET: usize = 1_048_576;
+const CACHE_CELL_BUDGET: usize = 2 * SHAPE_CELL_BUDGET;
+
+fn shape_origin(m: Mountain) -> (i32,i32) {
+    let half=(m.size as i32-1)/2;
+    (m.x.floor() as i32-half,m.y.floor() as i32-half)
+}
+
+struct MountainShape {
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+    cells: Vec<bool>,
+}
+
+impl MountainShape {
+    fn contains(&self,x:i32,y:i32)->bool {
+        let ix=x as i64-self.left as i64;
+        let iy=y as i64-self.top as i64;
+        ix>=0 && iy>=0 && ix<self.width as i64 && iy<self.height as i64
+            && self.cells[iy as usize*self.width+ix as usize]
+    }
+    fn touches_spawn(&self)->bool {
+        for y in -9i32..=8 {for x in -9i32..=8 {
+            let nx=if x>0 {x}else if x < -1 {-(x+1)}else{0};
+            let ny=if y>0 {y}else if y < -1 {-(y+1)}else{0};
+            if nx*nx+ny*ny<64 && self.contains(x,y) {return true;}
+        }}
+        false
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct MountainCache {
+    shapes: HashMap<(usize,usize,i32,i32),MountainShape>,
+    cells: usize,
+}
+
+impl MountainCache {
+    pub(crate) fn clear(&mut self) {self.shapes.clear();self.cells=0;}
+    fn shape(&mut self,key:(usize,usize,i32,i32),m:Mountain)->&MountainShape {
+        if !self.shapes.contains_key(&key) {
+            let shape=build_shape(m);
+            if self.cells+shape.cells.len()>CACHE_CELL_BUDGET {self.clear();}
+            self.cells+=shape.cells.len();
+            self.shapes.insert(key,shape);
+        }
+        self.shapes.get(&key).expect("mountain shape cached")
+    }
+}
+
+// Forma orgânica local, com ruído de grandes escalas para os braços e
+// ruído fino apenas para o contorno. Não há periodicidade angular fixa.
+fn build_shape(m: Mountain) -> MountainShape {
+    let n=m.size as usize;
+    let radius=n as f32*0.5;
+    let strength=m.config.irregularity/(m.config.irregularity+radius.max(1.0)*0.15);
+    let fine=m.config.detail/(m.config.detail+radius.max(1.0));
+    let offset=|salt:u32| random01(m.seed.wrapping_add(salt))*1024.0;
+    let (a,b,c,d)=(offset(101),offset(103),offset(107),offset(109));
+    let mut raw=vec![false;n*n];
+    for y in 0..n {for x in 0..n {
+        let px=(x as f32+0.5-radius)/radius;
+        let py=(y as f32+0.5-radius)/radius;
+        // Distorção espacial assimétrica: braços podem curvar, sem repetir
+        // a antiga figura de três lóbulos.
+        let warp=0.12+0.25*strength;
+        let wx=px+(value_noise(px*1.8+a,py*1.8+b)-0.5)*warp;
+        let wy=py+(value_noise(px*1.8+c,py*1.8+d)-0.5)*warp;
+        let distance=(wx*wx+wy*wy).sqrt();
+        if distance<=0.19 {raw[y*n+x]=true;continue;}
+        let ux=wx/distance;
+        let uy=wy/distance;
+        let broad=2.0*value_noise(ux*1.7+a,uy*1.7+b)-1.0;
+        let medium=2.0*value_noise(ux*3.8+c,uy*3.8+d)-1.0;
+        let edge=0.63+broad*(0.22+0.43*strength)+medium*(0.12+0.23*strength);
+        // Detalhe em escala de poucas células, limitado pelo tamanho da forma.
+        let contour=(2.0*value_noise(x as f32*0.35+b,y as f32*0.35+c)-1.0)*fine*0.22;
+        raw[y*n+x]=distance<=edge.max(0.20)+contour;
+    }}
+    // Preserva somente a componente 4-conectada ao núcleo. A operação é
+    // feita na formação inteira, nunca por chunk.
+    let center=(n/2)*n+n/2;
+    raw[center]=true;
+    let mut connected=vec![false;n*n];
+    let mut queue=Vec::new();
+    connected[center]=true;
+    queue.push(center);
+    let (mut min_x,mut max_x,mut min_y,mut max_y)=(n/2,n/2,n/2,n/2);
+    let mut head=0;
+    while head<queue.len() {
+        let index=queue[head];head+=1;
+        let x=index%n;let y=index/n;
+        min_x=min_x.min(x);max_x=max_x.max(x);
+        min_y=min_y.min(y);max_y=max_y.max(y);
+        let mut visit=|j:usize| {
+            if raw[j]&&!connected[j] {connected[j]=true;queue.push(j);}
+        };
+        if x>0 {visit(index-1);}
+        if x+1<n {visit(index+1);}
+        if y>0 {visit(index-n);}
+        if y+1<n {visit(index+n);}
+    }
+
+    // A maior dimensão da máscara final é exatamente o tamanho sorteado.
+    // Expandir por repetição de linhas/colunas preserva a conectividade,
+    // sem truncar braços nem gerar ilhas por reamostragem.
+    let w=max_x-min_x+1;
+    let h=max_y-min_y+1;
+    let span=w.max(h);
+    let width=(w*n+span-1)/span;
+    let height=(h*n+span-1)/span;
+    let mut cells=vec![false;width*height];
+    for y in 0..height {for x in 0..width {
+        cells[y*width+x]=connected[(min_y+y*h/height)*n+min_x+x*w/width];
+    }}
+    if m.config.fill_holes && width>2 && height>2 {
+        let original=cells.clone();
+        for y in 1..height-1 {for x in 1..width-1 {
+            let j=y*width+x;
+            if !original[j] && (y-1..=y+1).all(|iy|
+                (x-1..=x+1).all(|ix| (iy==y&&ix==x)||original[iy*width+ix])) {
+                cells[j]=true;
+            }
+        }}
+    }
+    let (left,top)=shape_origin(m);
+    MountainShape{left:left+((n-width)/2) as i32,top:top+((n-height)/2) as i32,width,height,cells}
 }
 
 pub(crate) fn mask_for_chunk(
     chunk_x:i32,chunk_y:i32,_settings:&GenerationSettings,
     formations:&[BiomeFormationSettings;5],
-    _base_cell_cache:&mut HashMap<(i32,i32),bool>,
+    cache:&mut MountainCache,
 ) -> Vec<bool> {
     const W:usize=(CHUNK_CELLS+2) as usize;
-    const H:usize=(CHUNK_CELLS+4) as usize;
     let ox=chunk_x*CHUNK_CELLS;
     let oy=chunk_y*CHUNK_CELLS;
     let mut mask=vec![false;W*W];
@@ -207,34 +320,23 @@ pub(crate) fn mask_for_chunk(
             let max_x=((ox as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
             let min_y=((oy as f32-margin)/c.spacing).floor() as i32;
             let max_y=((oy as f32+CHUNK_CELLS as f32+margin)/c.spacing).floor() as i32;
-            for ry in min_y..=max_y {
-                for rx in min_x..=max_x {
-                    let Some(m)=candidate(rx,ry,biome,category,c) else {continue;};
-                    let reach=m.size as f32*0.5+c.irregularity+c.detail;
-                    if m.x+reach<ox as f32-2.0 || m.x-reach>ox as f32+CHUNK_CELLS as f32+2.0
-                        || m.y+reach<oy as f32-2.0 || m.y-reach>oy as f32+CHUNK_CELLS as f32+2.0 {continue;}
-                    // Preenchimento individual, com halo para manter consistência entre chunks.
-                    let mut local=[false;H*H];
-                    for y in 0..H {for x in 0..H {
-                        local[y*H+x]=contains(m,ox+x as i32-2,oy+y as i32-2);
-                    }}
-                    for y in 0..W {for x in 0..W {
-                        let ix=x+1;let iy=y+1;
-                        let enclosed=c.fill_holes && (iy-1..=iy+1).all(|j|
-                            (ix-1..=ix+1).all(|k| (j==iy && k==ix)||local[j*H+k]));
-                        if local[iy*H+ix] || enclosed {mask[y*W+x]=true;}
-                    }}
-                }
-            }
+            for ry in min_y..=max_y {for rx in min_x..=max_x {
+                let Some(m)=candidate(rx,ry,biome,category,c) else {continue;};
+                let (left,top)=shape_origin(m);
+                let size=m.size as i32;
+                if left as i64+size as i64<=ox as i64-1 || left>ox+CHUNK_CELLS
+                    || top as i64+size as i64<=oy as i64-1 || top>oy+CHUNK_CELLS {continue;}
+                let shape=cache.shape((biome,category,rx,ry),m);
+                // Rejeita a formação inteira se invadir o spawn, em vez de
+                // cortar seu interior e produzir fragmentos.
+                if left<=8 && top<=8 && left as i64+size as i64>=-9 && top as i64+size as i64>=-9
+                    && shape.touches_spawn() {continue;}
+                for y in 0..W {for x in 0..W {
+                    if shape.contains(ox+x as i32-1,oy+y as i32-1) {mask[y*W+x]=true;}
+                }}
+            }}
         }
     }
-    // Mantém a área inicial livre de montanhas.
-    for y in 0..W {for x in 0..W {
-        let gx=ox+x as i32-1;let gy=oy+y as i32-1;
-        let nx=if gx>0 {gx as f32}else if gx < -1 {-(gx+1) as f32}else{0.0};
-        let ny=if gy>0 {gy as f32}else if gy < -1 {-(gy+1) as f32}else{0.0};
-        if nx*nx+ny*ny<64.0 {mask[y*W+x]=false;}
-    }}
     mask
 }
 
@@ -248,8 +350,42 @@ mod tests {
     fn size_is_absolute_and_category_independent() {
         let small=Mountain{x:0.5,y:0.5,seed:1,size:10,config:config(10.0)};
         let large=Mountain{size:5,config:config(5.0),..small};
-        assert!(contains(small,4,0));
-        assert!(!contains(large,4,0));
+        for (m,expected) in [(small,10),(large,5)] {
+            let shape=build_shape(m);
+            assert_eq!(shape.width.max(shape.height),expected);
+        }
+    }
+    #[test]
+    fn organic_shapes_are_connected_bounded_and_deterministic() {
+        for size in [1,2,5,15,40,80] {
+            for seed in 0..12 {
+                for irregularity in [0.0,5.0,100.0] {
+                    let mut c=config(size as f32);
+                    c.irregularity=irregularity;
+                    c.detail=8.0;
+                    c.fill_holes=seed%2==0;
+                    let m=Mountain{x:50.3,y:-120.7,seed,size,config:c};
+                    let shape=build_shape(m);
+                    let repeat=build_shape(m);
+                    assert_eq!(shape.cells,repeat.cells);
+                    assert_eq!(shape.width.max(shape.height),size as usize);
+                    let start=shape.cells.iter().position(|v|*v).unwrap();
+                    let mut seen=vec![false;shape.cells.len()];
+                    let mut q=vec![start];seen[start]=true;
+                    let mut head=0;
+                    while head<q.len() {
+                        let j=q[head];head+=1;
+                        let x=j%shape.width;let y=j/shape.width;
+                        let mut visit=|k:usize| {if shape.cells[k]&&!seen[k] {seen[k]=true;q.push(k);}};
+                        if x>0 {visit(j-1);}
+                        if x+1<shape.width {visit(j+1);}
+                        if y>0 {visit(j-shape.width);}
+                        if y+1<shape.height {visit(j+shape.width);}
+                    }
+                    assert_eq!(q.len(),shape.cells.iter().filter(|v|**v).count());
+                }
+            }
+        }
     }
     #[test]
     fn zero_probability_disables_candidate() {
