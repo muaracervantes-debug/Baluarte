@@ -399,12 +399,17 @@ fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std:
 const CAMERA_HEIGHT: f32 = 2048.0;
 
 
+#[derive(Clone)]
 struct Rock {
     position: Vec2,
     color: Color,
 }
 
+type MinedCells = HashMap<(i32, i32), HashSet<(i32, i32)>>;
+
 struct Chunk {
+    source: generation::composition::ComposedChunk,
+    mined: bool,
     // O chão é independente das formações rochosas e recebe as cores dos biomas.
     ground_mesh: Mesh,
     // Uma malha por nível de detalhe: terreno elevado e água compartilham o mesmo draw call.
@@ -439,6 +444,8 @@ impl CpuMesh {
 }
 
 struct ChunkData {
+    source: generation::composition::ComposedChunk,
+    mined: bool,
     ground_mesh: CpuMesh,
     mesh: CpuMesh,
     water_mesh: CpuMesh,
@@ -474,6 +481,8 @@ impl ChunkData {
         far_mesh.append(self.far_water_mesh);
 
         Chunk {
+            source: self.source,
+            mined: self.mined,
             ground_mesh: self.ground_mesh.into_mesh(),
             mesh: near_mesh.into_mesh(),
             medium_mesh: medium_mesh.into_mesh(),
@@ -997,7 +1006,59 @@ fn generate_chunk(
         generation::composition::compose(chunk_x, chunk_y, rock_mask, &water_lakes,
             &water_rivers, &stone_candidate_mask, tree_candidates);
 
-    let ground_mesh = build_ground_mesh(chunk_x, chunk_y);
+    build_composed_chunk(chunk_x, chunk_y, settings,
+        generation::composition::ComposedChunk { rocks, water_cells, trees, rock_mask }, &MinedCells::new())
+}
+
+fn cell_chunk(gx: i32, gy: i32) -> (i32, i32) {
+    (gx.div_euclid(CHUNK_CELLS), gy.div_euclid(CHUNK_CELLS))
+}
+
+fn rock_cell(rock: &Rock) -> (i32, i32) {
+    ((rock.position.x / ROCK_GRID).floor() as i32,
+     (rock.position.y / ROCK_GRID).floor() as i32)
+}
+
+fn is_mined(mined: &MinedCells, gx: i32, gy: i32) -> bool {
+    mined.get(&cell_chunk(gx, gy)).is_some_and(|cells| cells.contains(&(gx, gy)))
+}
+
+fn build_composed_chunk(
+    chunk_x: i32, chunk_y: i32, settings: &GenerationSettings,
+    source: generation::composition::ComposedChunk, mined: &MinedCells,
+) -> ChunkData {
+    let mut ground_mesh = build_ground_mesh(chunk_x, chunk_y);
+    let mut rock_mask = source.rock_mask.clone();
+    let mut rocks = Vec::with_capacity(source.rocks.len());
+    let mut has_mined = false;
+    for rock in &source.rocks {
+        let (gx, gy) = rock_cell(rock);
+        if is_mined(mined, gx, gy) {
+            has_mined = true;
+            let x = gx as f32 * ROCK_GRID;
+            let z = gy as f32 * ROCK_GRID;
+            let shade = rock.color.r * 0.88;
+            add_quad(&mut ground_mesh, [
+                vec3(x, -0.9, z), vec3(x, -0.9, z + ROCK_GRID),
+                vec3(x + ROCK_GRID, -0.9, z + ROCK_GRID), vec3(x + ROCK_GRID, -0.9, z),
+            ], Color::new(shade, shade, shade, 1.0));
+        } else {
+            rocks.push(rock.clone());
+        }
+    }
+    if !mined.is_empty() {
+        let width = (CHUNK_CELLS + 2) as usize;
+        for y in 0..width {
+            for x in 0..width {
+                if is_mined(mined, chunk_x * CHUNK_CELLS + x as i32 - 1,
+                    chunk_y * CHUNK_CELLS + y as i32 - 1) {
+                    rock_mask[y * width + x] = false;
+                }
+            }
+        }
+    }
+    let trees = &source.trees;
+    let water_cells = &source.water_cells;
     let mut mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     mesh.append(build_tree_mesh(&trees, 0));
     let water_mesh = build_water_mesh(&water_cells);
@@ -1007,7 +1068,7 @@ fn generate_chunk(
     let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
     far_mesh.append(build_tree_mesh(&trees, 2));
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
-    ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
+    ChunkData { source, mined: has_mined, ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
@@ -1061,6 +1122,7 @@ fn sync_performance_fields(fields:&mut [String;DEV_FIELD_COUNT],p:PerformanceSet
 }
 
 fn update_loaded_chunks(
+    mined: &MinedCells,
     camera_center: Vec2,
     half_view_width: f32,
     half_view_height: f32,
@@ -1082,7 +1144,12 @@ fn update_loaded_chunks(
         let Ok(result) = completed_rx.try_recv() else { break };
         if result.epoch == generation_epoch {
             in_progress.remove(&(result.x, result.y));
-            chunks.insert((result.x, result.y), result.data.into_chunk());
+            let affected = (-1..=1).any(|dy| (-1..=1).any(|dx|
+                mined.contains_key(&(result.x + dx, result.y + dy))));
+            let data = if affected {
+                build_composed_chunk(result.x, result.y, settings, result.data.source, mined)
+            } else { result.data };
+            chunks.insert((result.x, result.y), data.into_chunk());
         }
     }
 
@@ -1158,6 +1225,49 @@ fn update_loaded_chunks(
     });
 }
 
+
+fn mine_cell(
+    cell: (i32, i32), chunks: &mut HashMap<(i32, i32), Chunk>,
+    mined: &mut MinedCells, settings: &GenerationSettings,
+) {
+    let key = cell_chunk(cell.0, cell.1);
+    if is_mined(mined, cell.0, cell.1) || !chunks.get(&key)
+        .is_some_and(|chunk| chunk.source.rocks.iter().any(|rock| rock_cell(rock) == cell)) {
+        return;
+    }
+    mined.entry(key).or_default().insert(cell);
+    let lx = cell.0.rem_euclid(CHUNK_CELLS);
+    let ly = cell.1.rem_euclid(CHUNK_CELLS);
+    let mut affected = vec![key];
+    if lx == 0 { affected.push((key.0 - 1, key.1)); }
+    if lx == CHUNK_CELLS - 1 { affected.push((key.0 + 1, key.1)); }
+    if ly == 0 { affected.push((key.0, key.1 - 1)); }
+    if ly == CHUNK_CELLS - 1 { affected.push((key.0, key.1 + 1)); }
+    for (x, y) in affected {
+        if let Some(old) = chunks.remove(&(x, y)) {
+            let last_visible = old.last_visible;
+            let mut updated = build_composed_chunk(x, y, settings, old.source, mined).into_chunk();
+            updated.last_visible = last_visible;
+            chunks.insert((x, y), updated);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mining_tests {
+    use super::*;
+
+    #[test]
+    fn mined_cells_are_chunk_local_including_negative_coordinates() {
+        let mut mined = MinedCells::new();
+        let key = cell_chunk(-1, -17);
+        assert_eq!(key, (-1, -2));
+        mined.entry(key).or_default().insert((-1, -17));
+        assert!(is_mined(&mined, -1, -17));
+        assert!(!is_mined(&mined, -2, -17));
+        assert!(!is_mined(&mined, 15, -17));
+    }
+}
 
 fn window_conf() -> Conf {
     Conf {
@@ -1766,6 +1876,7 @@ async fn main() {
     }
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
+    let mut mined_cells = MinedCells::new();
     let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
     let mut queued_chunks: HashSet<(i32, i32)> = HashSet::new();
     let mut in_progress_chunks: HashSet<(i32, i32)> = HashSet::new();
@@ -1847,7 +1958,7 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+    update_loaded_chunks(&mined_cells, camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -1920,7 +2031,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+        update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -1941,6 +2052,20 @@ async fn main() {
             z_far: camera_distance + 1000.0,
             ..Default::default()
         };
+
+        if !paused && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
+            && is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = mouse_position();
+            let scale = (camera_distance - settings.rock_height)
+                * (48.0_f32.to_radians() * 0.5).tan() * 2.0 / screen_height();
+            if scale > 0.0 {
+                let point = camera_center + vec2(mx - screen_width() * 0.5,
+                    my - screen_height() * 0.5) * scale;
+                let cell = ((point.x / ROCK_GRID).floor() as i32,
+                    (point.y / ROCK_GRID).floor() as i32);
+                mine_cell(cell, &mut chunks, &mut mined_cells, &settings);
+            }
+        }
 
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
@@ -1979,7 +2104,7 @@ async fn main() {
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
                 if VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed) {
-                    let mesh = if zoom >= performance.lod_near {
+                    let mesh = if chunk.mined || zoom >= performance.lod_near {
                         &chunk.mesh
                     } else if zoom >= performance.lod_medium {
                         &chunk.medium_mesh
@@ -2101,7 +2226,7 @@ async fn main() {
                                         generation_epoch=generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                         in_progress_chunks.clear();chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
+                                        update_loaded_chunks(&mined_cells, camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                                         menu_status="Configuracoes dos corpos d'agua salvas; mundo regenerado.".to_owned();
                                     },
                                     Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e),
@@ -2147,7 +2272,7 @@ async fn main() {
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                         in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+                                        update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
@@ -2223,7 +2348,7 @@ async fn main() {
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+                                update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                 menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
@@ -2243,7 +2368,7 @@ async fn main() {
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
+                            update_loaded_chunks(&mined_cells, camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                             menu_status="Valores padrao da aba de corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
