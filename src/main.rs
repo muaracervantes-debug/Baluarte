@@ -1,6 +1,9 @@
 use macroquad::prelude::*;
 mod biomes;
-use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, biome_stone_density, set_biome_tree_density, biome_tree_density, Biome};
+mod generation;
+use generation::water::{water_settings_from_values, water_settings_section, water_values, valid_water_settings, WaterSettings};
+use generation::rocks::{BiomeFormationSettings, CATEGORY_FIELDS, FORMATION_FIELDS};
+use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, set_biome_tree_density, Biome};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
@@ -199,56 +202,12 @@ struct GenerationSettings {
     fill_mountain_holes: bool,
 }
 
-#[derive(Clone, Copy)]
-struct BiomeFormationSettings {
-    mountain_size: f32,
-    mountain_spacing: f32,
-    small_group_frequency: f32,
-    irregularity: f32,
-    regional_concentration: f32,
-    detail: f32,
-    large_group_frequency: f32,
-    medium_group_frequency: f32,
-    fill_mountain_holes: bool,
-}
-
 impl BiomeFormationSettings {
     fn from_generation(settings: &GenerationSettings) -> Self {
-        Self {
-            mountain_size: settings.mountain_size,
-            mountain_spacing: settings.mountain_spacing,
-            small_group_frequency: settings.small_group_frequency,
-            irregularity: settings.irregularity,
-            regional_concentration: settings.regional_concentration,
-            detail: settings.detail,
-            large_group_frequency: settings.large_group_frequency,
-            medium_group_frequency: settings.medium_group_frequency,
-            fill_mountain_holes: settings.fill_mountain_holes,
-        }
-    }
-}
-
-fn blend_biome_formations(
-    weights: biomes::BiomeWeights,
-    formations: &[BiomeFormationSettings; 5],
-) -> BiomeFormationSettings {
-    let w = weights.as_array();
-    let blend = |field: fn(&BiomeFormationSettings) -> f32| {
-        formations.iter().zip(w.iter()).map(|(settings, weight)| field(settings) * weight).sum()
-    };
-    let fill_weight: f32 = formations.iter().zip(w.iter())
-        .filter(|(settings, _)| settings.fill_mountain_holes)
-        .map(|(_, weight)| *weight).sum();
-    BiomeFormationSettings {
-        mountain_size: blend(|v| v.mountain_size),
-        mountain_spacing: blend(|v| v.mountain_spacing),
-        small_group_frequency: blend(|v| v.small_group_frequency),
-        irregularity: blend(|v| v.irregularity),
-        regional_concentration: blend(|v| v.regional_concentration),
-        detail: blend(|v| v.detail),
-        large_group_frequency: blend(|v| v.large_group_frequency),
-        medium_group_frequency: blend(|v| v.medium_group_frequency),
-        fill_mountain_holes: fill_weight >= 0.5,
+        Self::from_legacy([settings.mountain_size,settings.mountain_spacing,
+            settings.small_group_frequency,settings.irregularity,settings.regional_concentration,
+            settings.detail,settings.large_group_frequency,settings.medium_group_frequency,
+            if settings.fill_mountain_holes {1.0} else {0.0}])
     }
 }
 
@@ -348,11 +307,18 @@ fn migrate_legacy_settings() -> std::io::Result<()> {
     Ok(())
 }
 
+// Preserva a posição de campos inválidos; ignora apenas linhas vazias finais.
+fn parse_settings_values(contents: &str) -> Vec<f32> {
+    contents.trim_end_matches(|c: char| c == '\n' || c == '\r').lines()
+        .map(|line| line.trim().parse::<f32>().unwrap_or(f32::NAN))
+        .collect()
+}
+
 fn load_camera_settings() -> CameraSettings {
     let Ok(contents) = read_settings_section("generation") else {
         return CameraSettings::default();
     };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let values: Vec<f32> = parse_settings_values(&contents);
     if values.len() >= 8
         && values[4].is_finite() && values[4] > 0.0
         && values[5].is_finite() && values[5] > 0.0
@@ -390,7 +356,7 @@ fn load_generation_settings() -> GenerationSettings {
     let Ok(contents) = read_settings_section("generation") else {
         return GenerationSettings::default();
     };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+    let values: Vec<f32> = parse_settings_values(&contents);
     if values.len() < 4 || !values.iter().take(4).all(|v| v.is_finite())
         || values[0] <= 0.0 || values[1] <= 0.0
         || !(0.0..=1.0).contains(&values[2]) || values[3] <= 0.0
@@ -836,455 +802,29 @@ fn value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * ty
 }
 
-// Campo-base multiescala: as massas rochosas emergem do terreno,
-// em vez de serem posicionadas como montanhas individuais.
-fn base_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
-    let x = gx as f32;
-    let y = gy as f32;
-
-    // Os parâmetros de formação são interpolados pelos pesos dos biomas,
-    // preservando transições contínuas entre regiões.
-    let biome = sample_biome_weights(x * ROCK_GRID, y * ROCK_GRID);
-    let formation = blend_biome_formations(biome, formations);
-
-    // Distorção de domínio evita manchas alinhadas e contornos previsíveis.
-    let warp_amount = settings.warp_amount * formation.irregularity;
-    let warp_x = (value_noise(x * 0.035 + 17.2, y * 0.035 - 8.4) - 0.5) * warp_amount;
-    let warp_y = (value_noise(x * 0.035 - 31.7, y * 0.035 + 12.6) - 0.5) * warp_amount;
-    let wx = x + warp_x;
-    let wy = y + warp_y;
-
-    // O tamanho controla diretamente a escala espacial das massas. O limite
-    // anterior de 0.09 saturava valores baixos (como 0.1), impedindo que as
-    // montanhas realmente diminuíssem. A faixa maior mantém esse controle útil.
-    let broad_scale = (settings.broad * 0.22 / formation.mountain_size.max(0.1)).clamp(0.003, 0.36);
-    let detail_scale = (formation.detail * 0.65).clamp(0.025, 0.65);
-    let large_scale = broad_scale * (0.5 + formation.large_group_frequency * 0.5);
-    let broad = value_noise(wx * large_scale, wy * large_scale);
-    let medium_scale = broad_scale * 2.8 * (0.5 + formation.medium_group_frequency * 0.5);
-    let medium = value_noise(wx * medium_scale + 43.1, wy * medium_scale - 19.7);
-    let detail = value_noise(wx * detail_scale - 7.3, wy * detail_scale + 51.9);
-
-    // Campo independente de concentração regional, em escala bem maior
-    // que as formações. Ele cria zonas abertas e zonas com mais rocha,
-    // sem impor espaçamento regular entre montanhas.
-    let region_scale = settings.region_scale / formation.mountain_spacing.max(0.1);
-    let concentration = value_noise(
-        x * region_scale + 137.4,
-        y * region_scale - 83.2,
-    );
-
-    // Em regiões pouco concentradas o limiar sobe; em regiões concentradas
-    // ele desce. A variação é limitada para preservar a identidade do ruído
-    // multiescala e seus contornos.
-    let regional_threshold = (
-        settings.island_threshold + (0.5 - concentration) * formation.regional_concentration
-    ).clamp(0.48, 0.88);
-
-    let small_group_adjustment = (0.35 - formation.small_group_frequency) * 0.12;
-    let biome_threshold = (regional_threshold + small_group_adjustment).clamp(0.30, 0.97);
-
-    // A escala ampla define as massas; escalas menores recortam e variam
-    // as bordas sem transformar tudo em pequenos círculos.
-    let weight_sum = (settings.broad_weight + settings.medium_weight + settings.detail_weight).max(0.0001);
-    let terrain = broad * (settings.broad_weight / weight_sum)
-        + medium * (settings.medium_weight / weight_sum)
-        + detail * (settings.detail_weight / weight_sum);
-    terrain >= biome_threshold
-}
-
-// Uma etapa determinística de autômato celular remove pontos isolados,
-// fecha pequenos buracos e dá continuidade às massas rochosas.
-fn is_rock_cell(gx: i32, gy: i32, settings: &GenerationSettings, formations: &[BiomeFormationSettings; 5]) -> bool {
-    const SPAWN_CLEAR_RADIUS: f32 = 8.0;
-    let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
-    let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-    if nx * nx + ny * ny < SPAWN_CLEAR_RADIUS * SPAWN_CLEAR_RADIUS {
-        return false;
+fn load_water_settings_from_section(section: &str, fallback: WaterSettings) -> WaterSettings {
+    let Ok(c) = read_settings_section(section) else { return fallback; };
+    let v = parse_settings_values(&c);
+    // Novo formato tem nove campos; versões antigas usavam frações e multiplicadores.
+    let converted = match v.len() {
+        9 => [v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8]],
+        6 | 8 => [v[0]*100.0,v[1]*100.0,v[2]*3.4,v[3]*270.0,v[4]*128.0,
+                  v[5],if v.len()==8 {v[6]*30.0} else {fallback.lake_size},
+                  if v.len()==8 {v[7]} else {fallback.lake_sinuosity},v[4]*128.0],
+        _ => { eprintln!("Configuracao de agua invalida: {section}"); return fallback; }
+    };
+    let updated = water_settings_from_values(converted);
+    if valid_water_settings(updated) { updated } else {
+        eprintln!("Configuracao de agua invalida ou custo excessivo: {section}");
+        fallback
     }
-
-    let mut neighbors = 0;
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            if base_rock_cell(gx + ox, gy + oy, settings, formations) {
-                neighbors += 1;
-            }
-        }
-    }
-
-    // Regra de maioria suaviza o campo em escala de uma célula.
-    // Em empate, preserva o estado original para evitar expansão excessiva.
-    let formation = blend_biome_formations(sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID), formations);
-    let required_neighbors = settings.cellular_neighbors + formation.small_group_frequency * 2.0;
-    (neighbors as f32) >= required_neighbors ||
-        ((neighbors as f32) >= required_neighbors - 1.0 && base_rock_cell(gx, gy, settings, formations))
-}
-
-
-const WATER_REGION_CELLS: f32 = 128.0;
-#[derive(Clone, Copy)]
-struct WaterSettings { lake_rarity:f32, river_rarity:f32, river_width:f32, river_length:f32, distance:f32, river_sinuosity:f32, lake_size:f32, lake_sinuosity:f32 }
-impl Default for WaterSettings { fn default()->Self { Self { lake_rarity:0.24, river_rarity:0.19, river_width:1.0, river_length:1.0, distance:1.0, river_sinuosity:1.0, lake_size:1.0, lake_sinuosity:1.0 } } }
-fn load_water_settings_from_section(section: &str, fallback: WaterSettings)->WaterSettings {
- let Ok(c)=read_settings_section(section) else { return fallback; };
- let v:Vec<f32>=c.lines().filter_map(|l|l.trim().parse().ok()).collect();
- let d=fallback;
- if v.len()==8 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
-  return WaterSettings {
-   lake_rarity:v[0],river_rarity:v[1],
-   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
-   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
-   distance:if v[4]>0.0 {v[4]} else {d.distance},
-   river_sinuosity:v[5],lake_size:if v[6]>0.0 {v[6]} else {d.lake_size},
-   lake_sinuosity:v[7],
-  };
- } else if v.len()==6 && v.iter().all(|x|x.is_finite()) && (0.0..=1.0).contains(&v[0]) && (0.0..=1.0).contains(&v[1]) {
-  return WaterSettings {
-   lake_rarity:v[0],river_rarity:v[1],
-   river_width:if v[2]>0.0 {v[2]} else {d.river_width},
-   river_length:if v[3]>0.0 {v[3]} else {d.river_length},
-   distance:if v[4]>0.0 {v[4]} else {d.distance},
-   river_sinuosity:v[5],lake_size:d.lake_size,lake_sinuosity:d.lake_sinuosity,
-  };
- }
- fallback
 }
 fn load_water_settings()->WaterSettings { load_water_settings_from_section("water", WaterSettings::default()) }
-fn save_water_settings_section(section:&str,v:&WaterSettings)->std::io::Result<()> { write_settings_section(section,&format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity)) }
-fn water_settings_section(i:usize)->&'static str { ["water_plains","water_mountainous","water_woodland","water_stonefield","water_swamp"][i] }
-fn water_values(v:WaterSettings)->[f32;8] { [v.lake_rarity,v.river_rarity,v.river_width,v.river_length,v.distance,v.river_sinuosity,v.lake_size,v.lake_sinuosity] }
-fn water_settings_from_values(v:[f32;8])->WaterSettings { WaterSettings { lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7] } }
-
-#[derive(Clone, Copy)]
-struct RiverRoute {
-    start: Vec2,
-    end: Vec2,
-    direction: Vec2,
-    phase: f32,
-    meander: f32,
-    width_start: f32,
-    width_end: f32,
-    seed: u32,
+fn save_water_settings_section(section:&str,v:&WaterSettings)->std::io::Result<()> {
+    let contents = water_values(*v).iter().map(|x| format!("{x}\n")).collect::<String>();
+    write_settings_section(section,&contents)
 }
-
-fn water_region_seed(rx: i32, ry: i32) -> u32 {
-    (rx as u32).wrapping_mul(0x9E3779B9)
-        ^ (ry as u32).wrapping_mul(0x85EBCA6B)
-        ^ 0x51A7E123
-}
-
-// Calcula a influência média dos biomas em vários pontos da região. Isso evita
-// que uma única amostra no centro determine a distribuição de água de toda a área.
-fn regional_water_biome_factor(rx: i32, ry: i32, settings: &WaterSettings, for_rivers: bool, biome_index: usize) -> f32 {
-    let region_size = WATER_REGION_CELLS * settings.distance;
-    let origin = vec2(rx as f32 * region_size, ry as f32 * region_size);
-    let offsets = [-0.35_f32, 0.0, 0.35];
-    let mut total = 0.0;
-    for oy in offsets {
-        for ox in offsets {
-            let point = origin + vec2(region_size * (0.5 + ox), region_size * (0.5 + oy));
-            let biome = sample_biome_weights(point.x * ROCK_GRID, point.y * ROCK_GRID);
-            let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][biome_index];
-            let preference = if for_rivers {
-                [0.35, 0.90, 1.15, 0.45, 1.80][biome_index]
-            } else {
-                [0.12, 0.55, 0.70, 0.45, 1.80][biome_index]
-            };
-            total += biome.get(kind) * preference;
-        }
-    }
-    total / 9.0
-}
-
-// Ajuste local suave: cursos d'água ficam mais largos em pântanos e mais
-// estreitos em planícies/campos de pedra, sem serem interrompidos nas bordas.
-fn local_water_shape_scale(gx: i32, gy: i32, for_rivers: bool) -> f32 {
-    let biome = sample_biome_weights(
-        (gx as f32 + 0.5) * ROCK_GRID,
-        (gy as f32 + 0.5) * ROCK_GRID,
-    );
-    if for_rivers {
-        0.55 * biome.get(Biome::Plains)
-            + 0.90 * biome.get(Biome::Mountainous)
-            + 1.05 * biome.get(Biome::Woodland)
-            + 0.65 * biome.get(Biome::Stonefield)
-            + 1.35 * biome.get(Biome::Swamp)
-    } else {
-        0.45 * biome.get(Biome::Plains)
-            + 0.70 * biome.get(Biome::Mountainous)
-            + 0.85 * biome.get(Biome::Woodland)
-            + 0.70 * biome.get(Biome::Stonefield)
-            + 1.45 * biome.get(Biome::Swamp)
-    }
-}
-
-// Lagos são elementos independentes: cada região decide deterministicamente
-// se terá um lago, sua posição e suas dimensões.
-fn lake_for_region(rx:i32,ry:i32,settings:&WaterSettings,biome_index:usize)->Option<(Vec2,f32,f32,f32)>{
-    let seed=water_region_seed(rx,ry) ^ ((biome_index as u32 + 1).wrapping_mul(0x27D4EB2D)); let region_size=WATER_REGION_CELLS*settings.distance;
-    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
-    let margin=region_size*0.14;
-    let center=region_origin+vec2(margin+random01(seed.wrapping_add(11))*(region_size-margin*2.0),margin+random01(seed.wrapping_add(23))*(region_size-margin*2.0));
-    // A frequência considera nove amostras, cobrindo a região e suas transições.
-    let biome_factor = regional_water_biome_factor(rx, ry, settings, false, biome_index);
-    let regional_chance = (settings.lake_rarity * biome_factor).clamp(0.0, 1.0);
-    if random01(seed)>regional_chance {
-        return None;
-    }
-    // Distribuicao assimetrica: muitos lagos pequenos, alguns medios e poucos grandes.
-    let size_roll = random01(seed.wrapping_add(31));
-    let size_factor = 0.45 + size_roll * size_roll * 2.15;
-    let radius_x = (7.0 + random01(seed.wrapping_add(37)) * 15.0) * size_factor * settings.lake_size;
-    let radius_y = (6.0 + random01(seed.wrapping_add(53)) * 13.0) * size_factor * settings.lake_size;
-    Some((center, radius_x, radius_y, settings.lake_sinuosity))
-}
-
-fn lake_contains(gx: i32, gy: i32, center: Vec2, radius_x: f32, radius_y: f32, sinuosity: f32) -> bool {
-    let local_x = gx as f32 + 0.5 - center.x;
-    let local_y = gy as f32 + 0.5 - center.y;
-
-    // Distorcao espacial suave desloca a massa inteira do lago; nao cria
-    // apenas pequenas ondulacoes na borda de uma elipse.
-    let warp_scale = 0.035;
-    let warp_x = (value_noise(
-        local_x * warp_scale + center.x * 0.013,
-        local_y * warp_scale - center.y * 0.017,
-    ) - 0.5) * radius_x * (0.35 + sinuosity * 0.30);
-    let warp_y = (value_noise(
-        local_x * warp_scale - center.x * 0.019 + 41.0,
-        local_y * warp_scale + center.y * 0.011 - 23.0,
-    ) - 0.5) * radius_y * (0.35 + sinuosity * 0.30);
-    let dx = (local_x + warp_x) / radius_x;
-    let dy = (local_y + warp_y) / radius_y;
-
-    // Um campo de baixa frequencia cria enseadas e saliencias largas.
-    let broad_edge = value_noise(
-        local_x * 0.045 + center.x * 0.009,
-        local_y * 0.045 - center.y * 0.012,
-    );
-    let edge = 1.0 + (broad_edge - 0.5) * (0.42 + sinuosity * 0.38);
-    dx * dx + dy * dy <= edge * edge
-}
-
-fn segment_distance_squared(point: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let ab = b - a;
-    let length_squared = ab.length_squared();
-    if length_squared <= 0.0001 {
-        return point.distance_squared(a);
-    }
-    let t = ((point - a).dot(ab) / length_squared).clamp(0.0, 1.0);
-    point.distance_squared(a + ab * t)
-}
-
-// Cada região pode gerar uma nascente ou fazer um lago alimentar um rio.
-// O destino procura um lago adiante; quando não encontra, o curso termina
-// em um exutório independente. Tudo depende apenas das coordenadas da região.
-fn river_for_region(rx:i32,ry:i32,settings:&WaterSettings,biome_index:usize)->Option<RiverRoute>{
-    let seed=water_region_seed(rx,ry).wrapping_add(0x6D2B79F5) ^ ((biome_index as u32 + 1).wrapping_mul(0x165667B1)); let region_size=WATER_REGION_CELLS*settings.distance;
-    let region_origin=vec2(rx as f32*region_size,ry as f32*region_size);
-    // A média regional evita decisões baseadas somente no centro. A rota
-    // continua contínua; sua largura será ajustada suavemente em cada bioma.
-    let biome_factor = regional_water_biome_factor(rx, ry, settings, true, biome_index);
-    let regional_chance = (settings.river_rarity * biome_factor).clamp(0.0, 1.0);
-    if random01(seed)>regional_chance {
-        return None;
-    }
-    let source_lake=lake_for_region(rx,ry,settings,biome_index);
-    let starts_in_lake = source_lake.is_some() && random01(seed.wrapping_add(3)) > 0.30;
-    let start = if starts_in_lake {
-        source_lake.unwrap().0
-    } else {
-        region_origin + vec2(
-            region_size*0.12+random01(seed.wrapping_add(5))*region_size*0.76,
-            region_size*0.12+random01(seed.wrapping_add(7))*region_size*0.76,
-        )
-    };
-
-    let angle = random01(seed.wrapping_add(13)) * std::f32::consts::TAU;
-    let direction = vec2(angle.cos(), angle.sin());
-    let mut end=start+direction*(180.0+random01(seed.wrapping_add(17))*180.0)*settings.river_length;
-    let mut ends_in_lake = false;
-
-    // Procura lagos na direção do fluxo. O primeiro encontrado vira destino.
-    for distance in 1..=4 {
-        let target_rx = rx + (direction.x * distance as f32).round() as i32;
-        let target_ry = ry + (direction.y * distance as f32).round() as i32;
-        if let Some((center, _, _, _)) = lake_for_region(target_rx,target_ry,settings,biome_index) {
-            if center.distance_squared(start) > 18.0 * 18.0 {
-                end = center;
-                ends_in_lake = true;
-                break;
-            }
-        }
-    }
-
-    let length = (end - start).length().max(1.0);
-    Some(RiverRoute {
-        start,
-        end,
-        direction: (end - start) / length,
-        phase: random01(seed.wrapping_add(29)) * std::f32::consts::TAU,
-        meander:(10.0+random01(seed.wrapping_add(31))*20.0)*settings.river_sinuosity,
-        width_start:(if starts_in_lake{2.8}else{1.4})*settings.river_width,
-        width_end:(if ends_in_lake{3.8}else{2.0})*settings.river_width,
-        seed,
-    })
-}
-
-fn river_point(route: RiverRoute, t: f32) -> Vec2 {
-    let t = t.clamp(0.0, 1.0);
-    let base = route.start + (route.end - route.start) * t;
-    let perpendicular = vec2(-route.direction.y, route.direction.x);
-    let envelope = (t * std::f32::consts::PI).sin();
-    let broad_curve = (t * std::f32::consts::TAU + route.phase).sin();
-    let small_curve = (t * std::f32::consts::TAU * 2.7 + route.phase * 1.7).sin();
-    base + perpendicular * envelope * (
-        broad_curve * route.meander + small_curve * route.meander * 0.22
-    )
-}
-
-fn river_contains(gx: i32, gy: i32, route: RiverRoute) -> bool {
-    let point = vec2(gx as f32 + 0.5, gy as f32 + 0.5);
-    let amplitude = route.meander * 1.22 + 4.0;
-
-    // Rejeita rapidamente células fora da caixa do rio antes de medir a curva.
-    let min_x = route.start.x.min(route.end.x) - amplitude - 3.0;
-    let max_x = route.start.x.max(route.end.x) + amplitude + 3.0;
-    let min_y = route.start.y.min(route.end.y) - amplitude - 3.0;
-    let max_y = route.start.y.max(route.end.y) + amplitude + 3.0;
-    if point.x < min_x || point.x > max_x || point.y < min_y || point.y > max_y {
-        return false;
-    }
-
-    // A amostragem local só acontece depois do teste da caixa delimitadora,
-    // reduzindo o custo para células distantes do curso.
-    let biome_width_scale = local_water_shape_scale(gx, gy, true);
-    let mut previous = route.start;
-    for step in 1..=20 {
-        let t = step as f32 / 20.0;
-        let current = river_point(route, t);
-        let width = (route.width_start
-            + (route.width_end - route.width_start) * t
-            + (random01(route.seed.wrapping_add(step * 19)) - 0.5) * 0.30)
-            * biome_width_scale;
-        if segment_distance_squared(point, previous, current) <= width * width {
-            return true;
-        }
-        previous = current;
-    }
-    false
-}
-
-// Prepara os elementos hidrográficos uma única vez por chunk, em vez de
-// recalcular as mesmas regiões para cada célula. A margem cobre rios que
-// começam fora do chunk e atravessam sua área.
-fn river_segments_cross(a: RiverRoute, b: RiverRoute) -> bool {
-    let margin_a = a.meander.abs() * 1.3 + a.width_start.max(a.width_end);
-    let margin_b = b.meander.abs() * 1.3 + b.width_start.max(b.width_end);
-    if a.start.x.min(a.end.x) - margin_a > b.start.x.max(b.end.x) + margin_b
-        || b.start.x.min(b.end.x) - margin_b > a.start.x.max(a.end.x) + margin_a
-        || a.start.y.min(a.end.y) - margin_a > b.start.y.max(b.end.y) + margin_b
-        || b.start.y.min(b.end.y) - margin_b > a.start.y.max(a.end.y) + margin_a
-    {
-        return false;
-    }
-    fn orientation(p: Vec2, q: Vec2, r: Vec2) -> f32 {
-        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
-    }
-    let mut a0 = river_point(a, 0.0);
-    let b0 = river_point(b, 0.0);
-    for i in 1..=16 {
-        let a1 = river_point(a, i as f32 / 16.0);
-        let mut previous_b = b0;
-        for j in 1..=16 {
-            let b1 = river_point(b, j as f32 / 16.0);
-            let o1 = orientation(a0, a1, previous_b);
-            let o2 = orientation(a0, a1, b1);
-            let o3 = orientation(previous_b, b1, a0);
-            let o4 = orientation(previous_b, b1, a1);
-            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
-                // Cruzamentos muito perto das pontas sao tratados como juncoes.
-                let ta = i as f32 / 16.0;
-                let tb = j as f32 / 16.0;
-                if (ta > 0.10 && ta < 0.90) || (tb > 0.10 && tb < 0.90) {
-                    return true;
-                }
-            }
-            previous_b = b1;
-        }
-        a0 = a1;
-    }
-    false
-}
-
-fn water_features_for_chunk(
-    chunk_x: i32,
-    chunk_y:i32,
-    settings_by_biome:&[WaterSettings; 5],
-)->(Vec<(Vec2,f32,f32,f32)>,Vec<RiverRoute>){
-    let first_gx = chunk_x * CHUNK_CELLS;
-    let last_gx = first_gx + CHUNK_CELLS - 1;
-    let first_gy = chunk_y * CHUNK_CELLS;
-    let last_gy = first_gy + CHUNK_CELLS - 1;
-    let mut lakes = Vec::new();
-    let mut candidates = Vec::new();
-
-    // Cada bioma possui sua própria malha regional e, portanto, sua própria
-    // distância entre regiões. A influência do bioma filtra as regiões nas
-    // transições; os deslocamentos de semente mantêm as malhas independentes.
-    for (biome_index, settings) in settings_by_biome.iter().enumerate() {
-        let region_cells=(WATER_REGION_CELLS*settings.distance).max(16.0);
-        let min_rx=(first_gx as f32/region_cells).floor() as i32;
-        let max_rx=(last_gx as f32/region_cells).floor() as i32;
-        let min_ry=(first_gy as f32/region_cells).floor() as i32;
-        let max_ry=(last_gy as f32/region_cells).floor() as i32;
-        for ry in (min_ry - 1)..=(max_ry + 1) {
-            for rx in (min_rx - 1)..=(max_rx + 1) {
-                if let Some(lake) = lake_for_region(rx,ry,settings,biome_index) { lakes.push(lake); }
-            }
-        }
-        let river_margin = ((360.0 * settings.river_length + 90.0) / region_cells).ceil() as i32 + 1;
-        for ry in (min_ry - river_margin)..=(max_ry + river_margin) {
-            for rx in (min_rx - river_margin)..=(max_rx + river_margin) {
-                if let Some(route) = river_for_region(rx, ry, settings,biome_index) { candidates.push(route); }
-            }
-        }
-    }
-
-    candidates.sort_by_key(|route| route.seed);
-    let mut rivers: Vec<RiverRoute> = Vec::new();
-    for candidate in candidates {
-        if !rivers.iter().any(|accepted| river_segments_cross(candidate, *accepted)) { rivers.push(candidate); }
-    }
-    (lakes, rivers)
-}
-
-fn is_water_shape_cell(
-    gx: i32,
-    gy: i32,
-    lakes: &[(Vec2, f32, f32, f32)],
-    rivers: &[RiverRoute],
-) -> bool {
-    for &(center, radius_x, radius_y, lake_sinuosity) in lakes {
-        // Evita amostrar o bioma para células muito distantes do lago.
-        let dx = (gx as f32 + 0.5 - center.x).abs();
-        let dy = (gy as f32 + 0.5 - center.y).abs();
-        if dx > radius_x * 1.6 || dy > radius_y * 1.6 {
-            continue;
-        }
-        let lake_scale = local_water_shape_scale(gx, gy, false);
-        if lake_contains(gx, gy, center, radius_x * lake_scale, radius_y * lake_scale, lake_sinuosity) {
-            return true;
-        }
-    }
-    for &route in rivers {
-        if river_contains(gx, gy, route) {
-            return true;
-        }
-    }
-    false
-}
-
+fn water_field_base(tab: usize) -> usize { 85 + tab * 9 }
 // Combina células de água adjacentes em retângulos maiores.
 // A superfície continua cobrindo exatamente as mesmas células, mas usa
 // menos vértices e índices do que um quad independente por célula.
@@ -1422,115 +962,21 @@ fn build_lod_water_mesh(water_cells: &[(i32, i32)], chunk_x: i32, chunk_y: i32, 
     mesh
 }
 
-// Candidatos determinísticos para pedras cúbicas isoladas no Campo de pedra.
-fn scattered_stone_seed(gx: i32, gy: i32) -> u32 {
-    (gx as u32).wrapping_mul(0x9E3779B9)
-        ^ (gy as u32).wrapping_mul(0x85EBCA6B)
-        ^ 0x51A11E
-}
-
-fn is_isolated_stone_candidate(gx: i32, gy: i32) -> bool {
-    let biome = sample_biome_weights(
-        (gx as f32 + 0.5) * ROCK_GRID,
-        (gy as f32 + 0.5) * ROCK_GRID,
-    );
-    random01(scattered_stone_seed(gx, gy)) < biome.as_array().iter().enumerate().map(|(i, weight)| {
-        let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
-        weight * biome_stone_density(kind)
-    }).sum::<f32>()
-}
-
-fn scattered_stone_priority(gx: i32, gy: i32) -> f32 {
-    random01(scattered_stone_seed(gx, gy).wrapping_add(23))
-}
-
 fn generate_chunk(
     chunk_x: i32,
     chunk_y: i32,
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
-    base_cell_cache: &mut HashMap<(i32, i32), bool>,
+    base_cell_cache: &mut generation::rocks::MountainCache,
 ) -> ChunkData {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
-    const BASE_WIDTH: usize = (CHUNK_CELLS + 4) as usize;
-    let mut rocks = Vec::new();
-    let mut water_cells = Vec::new();
-    let (water_lakes, water_rivers) = water_features_for_chunk(chunk_x,chunk_y,water_settings);
+    let water_lakes = generation::lakes::features_for_chunk(chunk_x, chunk_y, water_settings);
+    let water_rivers = generation::rivers::features_for_chunk(chunk_x, chunk_y, water_settings);
 
-    // Calcula o campo-base uma vez por célula, incluindo margem para o
-    // autômato celular e para as faces nas bordas do chunk.
-    let mut base_mask = vec![false; BASE_WIDTH * BASE_WIDTH];
-    for my in 0..BASE_WIDTH {
-        for mx in 0..BASE_WIDTH {
-            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 2;
-            let gy = chunk_y * CHUNK_CELLS + my as i32 - 2;
-            let is_rock = *base_cell_cache
-                .entry((gx, gy))
-                .or_insert_with(|| base_rock_cell(gx, gy, settings, biome_formations));
-            base_mask[my * BASE_WIDTH + mx] = is_rock;
-        }
-    }
-
-    let mut rock_mask = vec![false; MASK_WIDTH * MASK_WIDTH];
-    for my in 0..MASK_WIDTH {
-        for mx in 0..MASK_WIDTH {
-            let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
-            let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
-            let nx = if gx > 0 { gx as f32 } else if gx < -1 { -(gx + 1) as f32 } else { 0.0 };
-            let ny = if gy > 0 { gy as f32 } else if gy < -1 { -(gy + 1) as f32 } else { 0.0 };
-            if nx * nx + ny * ny < 8.0 * 8.0 { continue; }
-
-            let mut neighbors = 0;
-            for oy in 0..3 {
-                for ox in 0..3 {
-                    if base_mask[(my + oy) * BASE_WIDTH + mx + ox] {
-                        neighbors += 1;
-                    }
-                }
-            }
-            let formation = blend_biome_formations(
-                sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
-                biome_formations,
-            );
-            let required = (settings.cellular_neighbors
-                + formation.small_group_frequency * 2.0).clamp(3.5, 8.5);
-            let original = base_mask[(my + 1) * BASE_WIDTH + mx + 1];
-            let connected = (neighbors as f32) >= required
-                || ((neighbors as f32) >= required - 1.0 && original);
-            rock_mask[my * MASK_WIDTH + mx] = connected;
-        }
-    }
-
-    // Quando ativado, fecha cavidades de uma célula totalmente cercadas por rocha.
-    // A leitura usa a máscara original para evitar que o preenchimento se propague.
-    {
-        let mut filled_mask = rock_mask.clone();
-        for my in 1..(MASK_WIDTH - 1) {
-            for mx in 1..(MASK_WIDTH - 1) {
-                let index = my * MASK_WIDTH + mx;
-                if rock_mask[index] { continue; }
-                let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
-                let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
-                let fill = blend_biome_formations(
-                    sample_biome_weights(gx as f32 * ROCK_GRID, gy as f32 * ROCK_GRID),
-                    biome_formations,
-                ).fill_mountain_holes;
-                if !fill { continue; }
-                let mut enclosed = true;
-                for oy in -1..=1 {
-                    for ox in -1..=1 {
-                        if ox == 0 && oy == 0 { continue; }
-                        let neighbor = (my as isize + oy) as usize * MASK_WIDTH
-                            + (mx as isize + ox) as usize;
-                        enclosed &= rock_mask[neighbor];
-                    }
-                }
-                if enclosed { filled_mask[index] = true; }
-            }
-        }
-        rock_mask = filled_mask;
-    }
+    let rock_mask = generation::rocks::mask_for_chunk(
+        chunk_x, chunk_y, settings, biome_formations, base_cell_cache,
+    );
 
     // Pré-calcula candidatos também na borda do chunk para manter
     // espaçamento determinístico sem repetir amostras de bioma por vizinho.
@@ -1540,117 +986,16 @@ fn generate_chunk(
             let gx = chunk_x * CHUNK_CELLS + mx as i32 - 1;
             let gy = chunk_y * CHUNK_CELLS + my as i32 - 1;
             stone_candidate_mask[my * MASK_WIDTH + mx] =
-                is_isolated_stone_candidate(gx, gy);
+                generation::stones::is_candidate(gx, gy, ROCK_GRID, random01);
         }
     }
 
-    let mut scattered_stones = Vec::new();
-    for ly in 0..CHUNK_CELLS {
-        for lx in 0..CHUNK_CELLS {
-            let gx = chunk_x * CHUNK_CELLS + lx;
-            let gy = chunk_y * CHUNK_CELLS + ly;
-            let mask_index = ((ly + 1) as usize) * MASK_WIDTH + (lx + 1) as usize;
-            if !rock_mask[mask_index] {
-                if is_water_shape_cell(gx, gy, &water_lakes, &water_rivers) {
-                    water_cells.push((gx, gy));
-                } else if stone_candidate_mask[mask_index] {
-                    // Só aceita células sem montanhas vizinhas e elimina
-                    // candidatos adjacentes para manter cada cubo isolado.
-                    let mut touches_rock = false;
-                    let mut beaten_by_neighbor = false;
-                    let own_priority = scattered_stone_priority(gx, gy);
-                    for oy in -1..=1 {
-                        for ox in -1..=1 {
-                            if ox == 0 && oy == 0 { continue; }
-                            let neighbor_index = (ly + 1 + oy) as usize * MASK_WIDTH
-                                + (lx + 1 + ox) as usize;
-                            if rock_mask[neighbor_index] {
-                                touches_rock = true;
-                                continue;
-                            }
-                            let nx = gx + ox;
-                            let ny = gy + oy;
-                            if stone_candidate_mask[neighbor_index]
-                                && scattered_stone_priority(nx, ny) < own_priority
-                            {
-                                beaten_by_neighbor = true;
-                            }
-                        }
-                    }
-                    if !touches_rock && !beaten_by_neighbor {
-                        scattered_stones.push((gx, gy));
-                    }
-                }
-                continue;
-            }
-            let seed = (gx as u32).wrapping_mul(73856093)
-                ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
-            let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
-            rocks.push(Rock {
-                position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
-                color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
-            });
-        }
-    }
-
-    // Pedras isoladas usam exatamente a mesma célula cúbica e a mesma
-    // construção de malha das rochas que compõem as montanhas.
-    for (gx, gy) in scattered_stones {
-        let mask_index = ((gy - chunk_y * CHUNK_CELLS + 1) as usize) * MASK_WIDTH
-            + (gx - chunk_x * CHUNK_CELLS + 1) as usize;
-        rock_mask[mask_index] = true;
-        let seed = (gx as u32).wrapping_mul(73856093)
-            ^ (gy as u32).wrapping_mul(19349663) ^ 0xBADA55;
-        let shade = (78.0 + random01(seed.wrapping_add(3)) * 35.0) as u8;
-        rocks.push(Rock {
-            position: vec2((gx as f32 + 0.5) * ROCK_GRID, (gy as f32 + 0.5) * ROCK_GRID),
-            color: Color::from_rgba(shade, shade, shade.saturating_add(4), 255),
-        });
-    }
-    // Árvores usam uma grade global de quatro células: a posição e a chance
-    // dependem apenas das coordenadas do mundo, mantendo bordas de chunks estáveis.
-    let water_lookup: HashSet<(i32, i32)> = water_cells.iter().copied().collect();
-    let mut trees = Vec::new();
-    // Uma árvore a cada 8 células no máximo, reduzindo bastante a densidade
-    // e mantendo a grade global alinhada entre chunks.
-    let start_gx = (chunk_x * CHUNK_CELLS).div_euclid(8) * 8;
-    let start_gy = (chunk_y * CHUNK_CELLS).div_euclid(8) * 8;
-    for gy in (start_gy..start_gy + CHUNK_CELLS).step_by(8) {
-        for gx in (start_gx..start_gx + CHUNK_CELLS).step_by(8) {
-            let seed = (gx as u32).wrapping_mul(0x9E3779B9)
-                ^ (gy as u32).wrapping_mul(0x85EBCA6B) ^ 0x7AEE_2026;
-            let jitter_x = (random01(seed) - 0.5) * ROCK_GRID * 1.2;
-            let jitter_z = (random01(seed.wrapping_add(1)) - 0.5) * ROCK_GRID * 1.2;
-            let x = (gx as f32 + 0.5) * ROCK_GRID + jitter_x;
-            let z = (gy as f32 + 0.5) * ROCK_GRID + jitter_z;
-            let biome = sample_biome_weights(x, z);
-            let chance = biome.as_array().iter().enumerate().map(|(i, weight)| {
-                let kind = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
-                let base_chance = match kind {
-                    Biome::Woodland => 0.28,
-                    Biome::Swamp => 0.20,
-                    Biome::Plains | Biome::Mountainous => 0.001,
-                    Biome::Stonefield => 0.002,
-                };
-                weight * base_chance * (biome_tree_density(kind) / 0.08).clamp(0.0, 12.5)
-            }).sum::<f32>();
-            let local_x = gx - chunk_x * CHUNK_CELLS + 1;
-            let local_y = gy - chunk_y * CHUNK_CELLS + 1;
-            let mut blocked = false;
-            for oy in -1..=1 {
-                for ox in -1..=1 {
-                    let index = ((local_y + oy) as usize) * MASK_WIDTH + (local_x + ox) as usize;
-                    if rock_mask[index] { blocked = true; }
-                }
-            }
-            if blocked || water_lookup.contains(&(gx, gy))
-                || random01(seed.wrapping_add(2)) >= chance {
-                continue;
-            }
-            let scale = 0.82 + random01(seed.wrapping_add(3)) * 0.42;
-            trees.push((x, z, scale));
-        }
-    }
+    let tree_candidates = generation::trees::candidates_for_chunk(
+        chunk_x, chunk_y, CHUNK_CELLS, ROCK_GRID, random01,
+    );
+    let generation::composition::ComposedChunk { rocks, water_cells, trees, rock_mask } =
+        generation::composition::compose(chunk_x, chunk_y, rock_mask, &water_lakes,
+            &water_rivers, &stone_candidate_mask, tree_candidates);
 
     let ground_mesh = build_ground_mesh(chunk_x, chunk_y);
     let mut mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
@@ -1667,9 +1012,54 @@ fn generate_chunk(
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
 // deixar a thread principal responsável pelo trabalho procedural.
-const CHUNK_WORKERS: usize = 2;
-const MAX_CHUNKS_IN_FLIGHT: usize = 8;
-const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
+#[derive(Clone, Copy)]
+struct PerformanceSettings {
+    chunks_per_frame: usize,
+    chunks_in_flight: usize,
+    cache_seconds: f64,
+    lod_near: f32,
+    lod_medium: f32,
+    workers: usize,
+}
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {chunks_per_frame:8,chunks_in_flight:8,cache_seconds:5.0,lod_near:0.45,lod_medium:0.18,workers:2}
+    }
+}
+impl PerformanceSettings {
+    fn fields(self)->[String;6] {
+        [self.chunks_per_frame.to_string(),self.chunks_in_flight.to_string(),
+         self.cache_seconds.to_string(),self.lod_near.to_string(),self.lod_medium.to_string(),self.workers.to_string()]
+    }
+    fn parse(v:&[&str])->Option<Self> {
+        if v.len()!=6 {return None;}
+        let p=Self {chunks_per_frame:v[0].parse().ok()?,chunks_in_flight:v[1].parse().ok()?,
+            cache_seconds:v[2].parse().ok()?,lod_near:v[3].parse().ok()?,lod_medium:v[4].parse().ok()?,workers:v[5].parse().ok()?};
+        // Sem limites artificiais nos controles de chunks. O número de threads
+        // não pode exceder os processadores lógicos disponíveis (ou o padrão 2).
+        let available=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(2).max(2);
+        if p.chunks_per_frame==0 || p.chunks_in_flight==0 || p.workers==0 || p.workers>available
+            || !p.cache_seconds.is_finite() || p.cache_seconds<0.0
+            || !p.lod_near.is_finite() || !p.lod_medium.is_finite()
+            || p.lod_medium<=0.0 || p.lod_near<=p.lod_medium {return None;}
+        Some(p)
+    }
+}
+fn load_performance_settings()->PerformanceSettings {
+    if let Ok(contents)=read_settings_section("performance") {
+        let values:Vec<_>=contents.lines().map(str::trim).collect();
+        if let Some(p)=PerformanceSettings::parse(&values) {return p;}
+        eprintln!("Configuracoes de desempenho invalidas; usando padroes.");
+    }
+    PerformanceSettings::default()
+}
+fn save_performance_settings(p:PerformanceSettings)->std::io::Result<()> {
+    write_settings_section("performance",&(p.fields().join("\n")+"\n"))
+}
+fn sync_performance_fields(fields:&mut [String;DEV_FIELD_COUNT],p:PerformanceSettings) {
+    for (j,value) in p.fields().into_iter().enumerate() {fields[PERFORMANCE_FIELD_BASE+j]=value;}
+}
+
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -1684,10 +1074,11 @@ fn update_loaded_chunks(
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
+    performance: &PerformanceSettings,
 ) {
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
     // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
-    for _ in 0..MAX_CHUNKS_LOADED_PER_FRAME {
+    for _ in 0..performance.chunks_per_frame {
         let Ok(result) = completed_rx.try_recv() else { break };
         if result.epoch == generation_epoch {
             in_progress.remove(&(result.x, result.y));
@@ -1700,8 +1091,6 @@ fn update_loaded_chunks(
     let min_y = ((camera_center.y - half_view_height) / CHUNK_SIZE).floor() as i32;
     let max_y = ((camera_center.y + half_view_height) / CHUNK_SIZE).floor() as i32;
 
-    let visible_count = ((max_x - min_x + 1) as usize)
-        .saturating_mul((max_y - min_y + 1) as usize);
 
     for y in min_y..=max_y {
         for x in min_x..=max_x {
@@ -1728,7 +1117,7 @@ fn update_loaded_chunks(
     });
 
     // Mantém uma quantidade limitada de trabalho pendente no worker.
-    while in_progress.len() < MAX_CHUNKS_IN_FLIGHT {
+    while in_progress.len() < performance.chunks_in_flight {
         let Some((x, y)) = pending.pop_front() else { break };
         queued.remove(&(x, y));
 
@@ -1765,7 +1154,7 @@ fn update_loaded_chunks(
     }
     chunks.retain(|&(x, y), chunk| {
         let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
-        visible || now.duration_since(chunk.last_visible) < Duration::from_secs(5)
+        visible || now.duration_since(chunk.last_visible).as_secs_f64() < performance.cache_seconds
     });
 }
 
@@ -1790,7 +1179,7 @@ fn load_biome_size() -> f32 {
 }
 
 fn save_biome_size(size: f32) -> std::io::Result<()> {
-    write_settings_section("biomes", &format!("{size:.2}\n"))
+    write_settings_section("biomes", &format!("{size}\n"))
 }
 
 fn load_scattered_stone_density() -> f32 {
@@ -1802,7 +1191,7 @@ fn load_scattered_stone_density() -> f32 {
 }
 
 fn save_scattered_stone_density(density: f32) -> std::io::Result<()> {
-    write_settings_section("legacy_stone_density", &format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_stone_density", &format!("{}\n", density * 100.0))
 }
 
 fn load_tree_density() -> f32 {
@@ -1814,7 +1203,7 @@ fn load_tree_density() -> f32 {
 }
 
 fn save_tree_density(density: f32) -> std::io::Result<()> {
-    write_settings_section("legacy_tree_density", &format!("{:.1}\n", density * 100.0))
+    write_settings_section("legacy_tree_density", &format!("{}\n", density * 100.0))
 }
 
 fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
@@ -1823,7 +1212,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
     let mut stones = [0.0, 0.0, 0.0, old_stone, 0.0];
     let mut trees = [old_tree; 5];
     if let Ok(contents) = read_settings_section("biome_natural_density") {
-        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        let values: Vec<f32> = parse_settings_values(&contents);
         for i in 0..5 {
             if let Some(v) = values.get(i).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { stones[i] = v; }
             if let Some(v) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=1.0).contains(v)) { trees[i] = v; }
@@ -1835,7 +1224,7 @@ fn load_biome_natural_densities() -> ([f32; 5], [f32; 5]) {
 fn save_biome_natural_densities(stones: &[f32; 5], trees: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in stones.iter().chain(trees.iter()) {
-        contents.push_str(&format!("{value:.4}\n"));
+        contents.push_str(&format!("{value}\n"));
     }
     write_settings_section("biome_natural_density", &contents)
 }
@@ -1844,7 +1233,7 @@ fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
     let mut sizes = [1.0; 5];
     let mut frequencies = [1.0; 5];
     if let Ok(contents) = read_settings_section("biome_rock") {
-        let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        let values: Vec<f32> = parse_settings_values(&contents);
         for i in 0..5 {
             if let Some(value) = values.get(i).copied().filter(|v| v.is_finite() && (0.1..=5.0).contains(v)) { sizes[i] = value; }
             if let Some(value) = values.get(i + 5).copied().filter(|v| v.is_finite() && (0.0..=3.0).contains(v)) { frequencies[i] = value; }
@@ -1856,52 +1245,117 @@ fn load_biome_rock_settings() -> ([f32; 5], [f32; 5]) {
 fn save_biome_rock_settings(sizes: &[f32; 5], frequencies: &[f32; 5]) -> std::io::Result<()> {
     let mut contents = String::new();
     for value in sizes.iter().chain(frequencies.iter()) {
-        contents.push_str(&format!("{value:.3}\n"));
+        contents.push_str(&format!("{value}\n"));
     }
     write_settings_section("biome_rock", &contents)
 }
 
 fn load_biome_formation_settings(settings: &GenerationSettings) -> [BiomeFormationSettings; 5] {
     let fallback = BiomeFormationSettings::from_generation(settings);
-    let mut result = [fallback; 5];
-    let Ok(contents) = read_settings_section("biome_formations") else { return result; };
-    let values: Vec<f32> = contents.lines().filter_map(|line| line.trim().parse().ok()).collect();
-    if values.len() != 45 || values.iter().any(|value| !value.is_finite()) { return result; }
-    for i in 0..5 {
-        let base = i * 9;
-        let v = &values[base..base + 9];
-        if !(0.1..=5.0).contains(&v[0]) || !(0.1..=5.0).contains(&v[1])
-            || !(0.0..=1.0).contains(&v[2]) || !(0.0..=5.0).contains(&v[3])
-            || !(0.0..=1.0).contains(&v[4]) || !(0.01..=2.0).contains(&v[5])
-            || !(0.0..=3.0).contains(&v[6]) || !(0.0..=3.0).contains(&v[7])
-            || (v[8] != 0.0 && v[8] != 1.0) {
-            return [fallback; 5];
+    let mut result = [fallback;5];
+    let Ok(contents)=read_settings_section("biome_formations") else {return result;};
+    let v=parse_settings_values(&contents);
+    if v.len()==45 {
+        for i in 0..5 {
+            let old=std::array::from_fn(|j|v[i*9+j]);
+            let converted=BiomeFormationSettings::from_legacy(old);
+            if let Some(valid)=BiomeFormationSettings::from_values(converted.values()) {result[i]=valid;}
+            else {eprintln!("Configuracao antiga de montanhas invalida: bioma {i}");}
         }
-        result[i] = BiomeFormationSettings {
-            mountain_size: v[0], mountain_spacing: v[1], small_group_frequency: v[2],
-            irregularity: v[3], regional_concentration: v[4], detail: v[5],
-            large_group_frequency: v[6], medium_group_frequency: v[7],
-            fill_mountain_holes: v[8] >= 0.5,
-        };
+    } else {
+        for i in 0..5 {
+            let mut values=fallback.values();
+            if v.len()==105 || v.len()==120 {
+                let old_stride=if v.len()==105 {7} else {8};
+                for category in 0..3 {
+                    let old=(i*3+category)*old_stride;
+                    let new=category*CATEGORY_FIELDS;
+                    values[new..new+old_stride].copy_from_slice(&v[old..old+old_stride]);
+                    if old_stride==7 { values[new+7]=100.0; }
+                    let size=v[old];
+                    if size.is_finite() && size>=0.0 {
+                        let integer=size.round().max(1.0);
+                        values[new]=integer;
+                        values[new+8]=integer;
+                        if size==0.0 {values[new+2]=0.0;}
+                        if integer!=size {eprintln!("Tamanho antigo {size} migrado para {integer}: bioma {i}, categoria {category}");}
+                    } else {values[new+8]=size;}
+                }
+            } else {
+                for j in 0..FORMATION_FIELDS {
+                    if let Some(&x)=v.get(i*FORMATION_FIELDS+j) {values[j]=x;}
+                }
+            }
+            // Valida cada categoria independentemente para preservar as demais.
+            for category in 0..3 {
+                let mut one=result[i].values();
+                let b=category*CATEGORY_FIELDS;
+                one[b..b+CATEGORY_FIELDS].copy_from_slice(&values[b..b+CATEGORY_FIELDS]);
+                if let Some(valid)=BiomeFormationSettings::from_values(one) {result[i]=valid;}
+                else {eprintln!("Configuracao de montanhas invalida ou custo excessivo: bioma {i}, categoria {category}");}
+            }
+        }
     }
     result
 }
+fn save_biome_formation_settings(formations:&[BiomeFormationSettings;5])->std::io::Result<()> {
+    let contents=formations.iter().flat_map(|f|f.values()).map(|v|format!("{v}\n")).collect::<String>();
+    write_settings_section("biome_formations",&contents)
+}
+const BIOME_FIELD_COUNT:usize=FORMATION_FIELDS+2;
+const PERFORMANCE_FIELD_BASE:usize=139+5*BIOME_FIELD_COUNT;
+const DEV_FIELD_COUNT:usize=PERFORMANCE_FIELD_BASE+6;
+fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 
-fn save_biome_formation_settings(formations: &[BiomeFormationSettings; 5]) -> std::io::Result<()> {
-    let mut contents = String::new();
-    for f in formations {
-        for value in [f.mountain_size, f.mountain_spacing, f.small_group_frequency,
-            f.irregularity, f.regional_concentration, f.detail, f.large_group_frequency,
-            f.medium_group_frequency, if f.fill_mountain_holes { 1.0 } else { 0.0 }] {
-            contents.push_str(&format!("{value:.4}\n"));
-        }
+// Preferências do Debug, independentes da visibilidade temporária do Tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DebugSettings {
+    indicators: [bool;9],
+    visualize_biomes: bool,
+    visualize_natural_elements: bool,
+}
+impl Default for DebugSettings {
+    fn default()->Self {
+        Self {indicators:[true;9],visualize_biomes:false,visualize_natural_elements:true}
     }
-    write_settings_section("biome_formations", &contents)
+}
+const DEBUG_INDICATOR_KEYS:[&str;9]=[
+    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid"
+];
+impl DebugSettings {
+    fn parse(contents:&str)->Self {
+        let mut result=Self::default();
+        for line in contents.lines() {
+            let Some((key,value))=line.split_once('=') else {continue;};
+            let value=match value.trim() {"1"|"true"=>true,"0"|"false"=>false,_=>continue};
+            let key=key.trim();
+            if let Some(index)=DEBUG_INDICATOR_KEYS.iter().position(|&name|name==key) {
+                result.indicators[index]=value;
+            } else if key=="visualize_biomes" {result.visualize_biomes=value;}
+            else if key=="visualize_natural_elements" {result.visualize_natural_elements=value;}
+        }
+        result
+    }
+    fn serialize(self)->String {
+        let mut out=String::new();
+        for (key,value) in DEBUG_INDICATOR_KEYS.iter().zip(self.indicators) {
+            out.push_str(&format!("{key}={}\n",u8::from(value)));
+        }
+        out.push_str(&format!("visualize_biomes={}\nvisualize_natural_elements={}\n",
+            u8::from(self.visualize_biomes),u8::from(self.visualize_natural_elements)));
+        out
+    }
+}
+fn load_debug_settings()->DebugSettings {
+    read_settings_section("debug").map(|contents|DebugSettings::parse(&contents)).unwrap_or_default()
+}
+fn save_debug_settings(settings:DebugSettings)->std::io::Result<()> {
+    write_settings_section("debug",&settings.serialize())
 }
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1920,7 +1374,7 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra")].iter().enumerate() {
+    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra"), (5, "Desempenho")].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == *page_id;
         let hover = rect.contains(vec2(mx, my));
@@ -1931,55 +1385,27 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>if *water_tab==0 {19} else {85+(*water_tab-1)*8},4=>27,_=>0};
+            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,_=>0};
             *scroll = 0.0;
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 8 } else if *page == 4 { if *biome_tab == 0 { 2 } else { 11 } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
-    let max_scroll = (row_count as f32 * row_height - list_height).max(0.0);
+    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 { 66.0 } else { 54.0 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else if *page == 5 { 6 } else { 8 };
+    // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
+    let grouped = *page == 4 && *biome_tab != 0;
+    let separator_height = if grouped { 28.0 } else { 0.0 };
+    let content_height = row_count as f32 * row_height + separator_height * 3.0;
+    let max_scroll = (content_height - list_height).max(0.0);
     *scroll = (*scroll).clamp(0.0, max_scroll);
     if my >= list_top && my <= list_bottom && mx >= sidebar_w && is_mouse_button_down(MouseButton::Left) == false {
         let (_, wheel_y) = mouse_wheel();
         if wheel_y != 0.0 {
-            *scroll = (*scroll - wheel_y * row_height * 2.0).clamp(0.0, max_scroll);
+            *scroll = (*scroll - wheel_y.clamp(-1.0, 1.0) * 16.0).clamp(0.0, max_scroll);
         }
     }
 
-    if *page == 0 {
-        draw_text("Formacoes de pedras", content_x, 43.0, 30.0, WHITE);
-        draw_text("Ajuste a escala, distribuicao e formato das massas rochosas.", content_x, 75.0, 17.0, LIGHTGRAY);
-        let labels = ["Tamanho das montanhas", "Distância entre montanhas",
-            "Quantidade de grupos pequenos", "Irregularidade", "Intensidade da concentração regional",
-            "Altura das pedras", "Detalhamento das formações", "Quantidade de grupos grandes",
-            "Quantidade de grupos médios", "Buracos dentro das montanhas"];
-        let descriptions = ["Aumenta ou reduz o tamanho das formações.", "Afasta ou aproxima as regiões de concentração rochosa.",
-            "Controla a frequência de agrupamentos pequenos.", "Aumenta ou suaviza as deformações dos contornos.",
-            "Aumenta a diferença entre regiões abertas e rochosas.", "Altera a altura vertical das pedras.",
-            "Controla os recortes e detalhes menores.", "Controla a frequência das grandes formações (0 a 3; padrão 1).",
-            "Controla a frequência das formações médias (0 a 3; padrão 1).",
-            "1 preenche cavidades de uma célula cercadas por montanha; 0 mantém os buracos."];
-        const FIELD_MAP: [usize; 10] = [8, 9, 10, 11, 12, 3, 1, 50, 51, 52];
-        for i in 0..10 {
-            let y = list_top + i as f32 * row_height - *scroll;
-            if y < list_top || y + row_height > list_bottom { continue; }
-            let field = FIELD_MAP[i];
-            let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
-            draw_text(labels[i], content_x, y + 23.0, 21.0, WHITE);
-            draw_text(descriptions[i], content_x, y + 48.0, 15.0, GRAY);
-            let hover = rect.contains(vec2(mx, my));
-            draw_rectangle(rect.x, rect.y, rect.w, rect.h,
-                if *focused == field { Color::from_rgba(55, 76, 101, 255) }
-                else if hover { Color::from_rgba(55, 61, 72, 255) }
-                else { Color::from_rgba(39, 44, 54, 255) });
-            draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
-                if *focused == field { SKYBLUE } else { GRAY });
-            draw_text(&fields[field], rect.x + 10.0, rect.y + 27.0, 22.0, WHITE);
-            if clicked && rect.contains(vec2(mx, my)) { *focused = field; }
-        }
-        draw_text("Role para ver todos os parametros e suas descricoes", content_x, button_y - 15.0, 15.0, LIGHTGRAY);
-    } else if *page==1 {
+    if *page==1 {
         draw_text("Camera",content_x,58.0,30.0,WHITE);
         draw_text("Configure a movimentacao e os limites de zoom.", content_x, 88.0, 17.0, LIGHTGRAY);
         let labels = ["Velocidade de movimento", "Zoom minimo", "Zoom maximo", "Avanco do zoom"];
@@ -2002,6 +1428,36 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
+    } else if *page == 5 {
+        draw_text("Desempenho",content_x,58.0,30.0,WHITE);
+        draw_text("Ajuste a geração, memória e nível de detalhe.",content_x,88.0,17.0,LIGHTGRAY);
+        let labels=["Chunks carregados por frame","Chunks em geração simultânea","Tempo de cache (segundos)",
+            "Zoom para LOD completo","Zoom para LOD médio","Threads de geração"];
+        let descriptions=["Máximo de chunks prontos integrados por frame.",
+            "Limite de tarefas pendentes ou em processamento.",
+            "Tempo fora da tela antes de descarregar; 0 desativa.",
+            "Acima deste zoom: geometria completa.",
+            "Abaixo deste zoom: geometria distante simplificada.",
+            "Processamento paralelo; alteração exige reiniciar."];
+        let viewport_height=(list_bottom-list_top).max(1.0);
+        unsafe {get_internal_gl().quad_gl.scissor(Some((content_x as i32,list_top as i32,
+            (sw-content_x-30.0).max(1.0) as i32,viewport_height as i32)));}
+        for j in 0..6 {
+            let index=PERFORMANCE_FIELD_BASE+j;
+            let y=list_top+j as f32*row_height-*scroll;
+            if y+row_height<=list_top || y>=list_bottom {continue;}
+            let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+            let hover=my>=list_top && my<list_bottom && rect.contains(vec2(mx,my));
+            draw_text(labels[j],content_x,y+19.0,19.0,WHITE);
+            draw_text(descriptions[j],content_x,y+43.0,14.0,GRAY);
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,
+                if *focused==index {Color::from_rgba(55,76,101,255)}
+                else if hover {Color::from_rgba(55,61,72,255)} else {Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index {SKYBLUE}else{GRAY});
+            draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
+            if clicked && hover {*focused=index;}
+        }
+        unsafe {get_internal_gl().quad_gl.scissor(None);}
     } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure rios e lagos de forma independente em cada bioma.",content_x,88.0,17.0,LIGHTGRAY);
@@ -2014,11 +1470,11 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,if *water_tab==i {SKYBLUE}else{GRAY});
             let fs=if i==2||i==4 {15.0}else{17.0}; let tw=measure_text(label,None,fs as u16,1.0).width;
             draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,fs,WHITE);
-            if clicked&&rect.contains(vec2(mx,my)){*water_tab=i;*scroll=0.0;*focused=if i==0 {19}else{85+(i-1)*8};}
+            if clicked&&rect.contains(vec2(mx,my)){*water_tab=i;*scroll=0.0;*focused=water_field_base(i);}
         }
-        let labels=["Raridade dos lagos","Raridade dos rios","Largura do rio","Comprimento do rio","Distância","Sinuosidade do rio","Tamanho do lago","Sinuosidade do lago"];
-        let descriptions=["Chance de uma região gerar um lago (0 a 1).","Chance de uma região gerar um rio (0 a 1).","Controla apenas a largura dos rios.","Controla apenas o comprimento dos rios.","Distância entre regiões que podem gerar água.","Aumenta ou suaviza as curvas dos rios.","Aumenta ou reduz o tamanho geral dos lagos.","Deforma a margem dos lagos, criando contornos mais sinuosos."];
-        for i in 0..8 { let index=if *water_tab==0 {19+i} else {85+(*water_tab-1)*8+i}; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+        let labels=["Chance de lago (%)","Chance de rio (%)","Largura do rio","Comprimento do rio","Distância entre lagos","Sinuosidade do rio","Diâmetro do lago","Sinuosidade do lago","Distância entre rios"];
+        let descriptions=["Chance por região (0 a 100%).","Chance por região (0 a 100%).","Largura em células.","Comprimento da trajetória-base em células.","Espaçamento regional em células.","Amplitude das curvas (0 = reto).","Diâmetro-base em células.","Deformação das margens (0 = circular).","Espaçamento regional em células."];
+        for i in 0..9 { let index=water_field_base(*water_tab)+i; let y=list_top+i as f32*row_height-*scroll; if y < list_top || y + row_height > list_bottom { continue; } let rect=Rect::new(input_x,y+5.0,input_w,38.0);
             draw_text(labels[i],content_x,y+20.0,21.0,WHITE); draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
             let hover=rect.contains(vec2(mx,my)); draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index{Color::from_rgba(55,76,101,255)}else if hover{Color::from_rgba(55,61,72,255)}else{Color::from_rgba(39,44,54,255)});
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index{SKYBLUE}else{GRAY}); draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
@@ -2046,11 +1502,32 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             if clicked && rect.contains(vec2(mx, my)) {
                 *biome_tab = i;
                 *scroll = 0.0;
-                *focused = if i == 0 { 27 } else { 30 + (i - 1) * 11 };
+                *focused = if i == 0 { 27 } else { biome_field_base(i - 1) };
             }
         }
 
-        let visible_count = if *biome_tab == 0 { 2 } else { 11 };
+        let visible_count = if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT };
+        // Recalcula após trocar de aba no mesmo frame.
+        let grouped = *biome_tab != 0;
+        let separator_height = if grouped { 28.0 } else { 0.0 };
+        let content_height = visible_count as f32 * row_height + separator_height * 3.0;
+        let viewport_height = (list_bottom - list_top).max(1.0);
+        let max_scroll = (content_height - viewport_height).max(0.0);
+        *scroll = (*scroll).clamp(0.0, max_scroll);
+        let track = Rect::new(sw - 24.0, list_top, 12.0, viewport_height);
+        if max_scroll > 0.0 {
+            let thumb_height = (viewport_height * viewport_height / content_height).max(24.0).min(viewport_height);
+            let travel = viewport_height - thumb_height;
+            if travel > 0.0 && is_mouse_button_down(MouseButton::Left) && track.contains(vec2(mx,my)) {
+                *scroll = ((my - track.y - thumb_height * 0.5) / travel).clamp(0.0,1.0) * max_scroll;
+            }
+        }
+        // Scissor recorta inclusive texto e campos parcialmente visíveis.
+        // Macroquad usa coordenadas de tela para o scissor.
+        unsafe {
+            get_internal_gl().quad_gl.scissor(Some((content_x as i32, list_top as i32,
+                (sw - content_x - 30.0).max(1.0) as i32, viewport_height as i32)));
+        }
         for row in 0..visible_count {
             let (field_index, label, description) = if *biome_tab == 0 {
                 if row == 0 {
@@ -2060,31 +1537,36 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
                 }
             } else {
                 let biome_index = *biome_tab - 1;
-                let base = 30 + biome_index * 11;
-                let labels = ["Tamanho das montanhas", "Distância entre montanhas",
-                    "Quantidade de grupos pequenos", "Irregularidade",
-                    "Intensidade da concentração regional", "Detalhamento das formações",
-                    "Quantidade de grupos grandes", "Quantidade de grupos médios",
-                    "Preencher buracos nas montanhas", "Quantidade de pedras", "Quantidade de árvores"];
-                let descriptions = ["Escala das formações (0.1 a 5).",
-                    "Distância entre regiões de concentração (0.1 a 5).",
-                    "Frequência de agrupamentos pequenos (0 a 1).",
-                    "Intensidade das deformações (0 a 5).",
-                    "Contraste entre regiões abertas e rochosas (0 a 1).",
-                    "Detalhes dos contornos (0.01 a 2).",
-                    "Frequência das grandes formações (0 a 3).",
-                    "Frequência das formações médias (0 a 3).",
-                    "1 preenche cavidades cercadas; 0 mantém os buracos.",
-                    "Quantidade de pedras isoladas neste bioma (0 a 100%).",
-                    "Quantidade de árvores neste bioma (0 a 100%)."];
-                let index = if row == 9 { base + 9 } else if row == 10 { base + 10 } else { base + row };
-                (index, labels[row], descriptions[row])
+                let base = biome_field_base(biome_index);
+                let labels = [
+                    "Tamanho mínimo (Pequena)", "Distância (Pequena)", "Chance (Pequena, %)", "Irregularidade (Pequena)", "Concentração (Pequena)", "Detalhamento (Pequena)", "Preencher buracos (Pequena)", "Ocupação (Pequena, %)", "Tamanho máximo (Pequena)",
+                    "Tamanho mínimo (Média)", "Distância (Média)", "Chance (Média, %)", "Irregularidade (Média)", "Concentração (Média)", "Detalhamento (Média)", "Preencher buracos (Média)", "Ocupação (Média, %)", "Tamanho máximo (Média)",
+                    "Tamanho mínimo (Grande)", "Distância (Grande)", "Chance (Grande, %)", "Irregularidade (Grande)", "Concentração (Grande)", "Detalhamento (Grande)", "Preencher buracos (Grande)", "Ocupação (Grande, %)", "Tamanho máximo (Grande)",
+                    "Chance de pedra isolada (%)", "Chance de árvore (%)"];
+                let descriptions = ["Menor extensão inteira em células.","Espaçamento regional em células.","Chance por região (0 a 100%).",
+                    "Intensidade das ramificações.","Deslocamento regional em células.","Intensidade dos recortes nas bordas.","1 fecha cavidades de uma célula; 0 não fecha.", "Percentual de território permitido (0 a 100%).", "Maior extensão inteira em células."];
+                let field = if row < FORMATION_FIELDS {
+                    let order=[0,8,1,2,3,4,5,6,7];
+                    (row / CATEGORY_FIELDS)*CATEGORY_FIELDS + order[row % CATEGORY_FIELDS]
+                } else {row};
+                let description = if field < FORMATION_FIELDS {descriptions[field % CATEGORY_FIELDS]}
+                    else {"Chance por oportunidade (0 a 100%), antes das colisões."};
+                (base+field,labels[field],description)
             };
-            let y = list_top + row as f32 * row_height - *scroll;
+            let group = if grouped { row / CATEGORY_FIELDS } else { 0 };
+            let y = list_top + row as f32 * row_height + group as f32 * separator_height - *scroll;
+            if grouped && row > 0 && row % CATEGORY_FIELDS == 0 {
+                let line_y = y - separator_height * 0.5;
+                if line_y >= list_top && line_y <= list_bottom {
+                    draw_line(content_x, line_y, sw - 42.0, line_y, 1.5, Color::from_rgba(100, 112, 130, 255));
+                }
+            }
+            // Exibe o campo sempre que seu conteúdo real couber, não a margem vazia da linha.
+            if y + row_height <= list_top || y >= list_bottom {continue;}
             let rect = Rect::new(input_x, y + 5.0, input_w, 38.0);
             draw_text(label, content_x, y + 19.0, 19.0, WHITE);
             draw_text(description, content_x, y + 43.0, 14.0, GRAY);
-            let hover = rect.contains(vec2(mx, my));
+            let hover = my >= list_top && my < list_bottom && mx < sw - 30.0 && rect.contains(vec2(mx, my));
             draw_rectangle(rect.x, rect.y, rect.w, rect.h,
                 if *focused == field_index { Color::from_rgba(55, 76, 101, 255) }
                 else if hover { Color::from_rgba(55, 61, 72, 255) }
@@ -2092,7 +1574,14 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
             draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 1.5,
                 if *focused == field_index { SKYBLUE } else { GRAY });
             draw_text(&fields[field_index], rect.x + 10.0, rect.y + 27.0, 22.0, WHITE);
-            if clicked && rect.contains(vec2(mx, my)) { *focused = field_index; }
+            if clicked && hover { *focused = field_index; }
+        }
+        unsafe { get_internal_gl().quad_gl.scissor(None); }
+        if max_scroll > 0.0 {
+            let thumb_height = (viewport_height * viewport_height / content_height).max(24.0).min(viewport_height);
+            let thumb_y = track.y + (viewport_height - thumb_height) * (*scroll / max_scroll);
+            draw_rectangle(track.x, track.y, track.w, track.h, Color::from_rgba(39,44,54,255));
+            draw_rectangle(track.x, thumb_y, track.w, thumb_height, Color::from_rgba(110,130,154,255));
         }
     } else {
         draw_text("Debug", content_x, 58.0, 30.0, WHITE);
@@ -2188,6 +1677,9 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
         }
     }
 
+    if *page == 3 && !status.is_empty() {
+        draw_text(status.as_str(),content_x,sh-12.0,14.0,YELLOW);
+    }
     if *page != 3 {
     for ch in std::iter::from_fn(get_char_pressed) {
         if ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E' {
@@ -2200,7 +1692,7 @@ fn draw_dev_menu(fields: &mut [String; 125], focused: &mut usize, page: &mut usi
     draw_text("Salvar", save_rect.x + 48.0, save_rect.y + 29.0, 21.0, WHITE);
     draw_rectangle(reset_rect.x, reset_rect.y, reset_rect.w, reset_rect.h, Color::from_rgba(125, 75, 48, 255));
     draw_text("Desfazer", reset_rect.x + 30.0, reset_rect.y + 29.0, 21.0, WHITE);
-    if !status.is_empty() { draw_text(status, content_x, sh - 12.0, 14.0, YELLOW); }
+    if !status.is_empty() { draw_text(status.as_str(), content_x, sh - 12.0, 14.0, YELLOW); }
     if clicked && save_rect.contains(vec2(mx, my)) { return MenuAction::Save; }
     if clicked && reset_rect.contains(vec2(mx, my)) { return MenuAction::Reset; }
     }
@@ -2218,8 +1710,6 @@ fn draw_performance_overlay(
     zoom: f32,
     debug_options: &[bool; 8],
 ) {
-    let left = 12.0;
-    let top = 12.0;
     let line_height = 21.0;
     let ram_percentage = if memory_total_mb > 0.0 {
         (memory_used_mb / memory_total_mb * 100.0).clamp(0.0, 100.0)
@@ -2266,6 +1756,14 @@ async fn main() {
     if let Err(error) = migrate_legacy_settings() {
         eprintln!("Nao foi possivel migrar as configuracoes antigas: {error}");
     }
+    let mut saved_debug=load_debug_settings();
+    // Inicializa as flags antes de iniciar os workers ou solicitar chunks.
+    VISUALIZE_BIOMES.store(saved_debug.visualize_biomes,Ordering::Relaxed);
+    VISUALIZE_NATURAL_ELEMENTS.store(saved_debug.visualize_natural_elements,Ordering::Relaxed);
+    // Cria a seção inclusive na primeira execução, preservando as demais.
+    if let Err(error)=save_debug_settings(saved_debug) {
+        eprintln!("Nao foi possivel salvar as preferencias do Debug: {error}");
+    }
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
     let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
@@ -2276,7 +1774,9 @@ async fn main() {
     let (generation_tx, generation_rx) = mpsc::channel::<ChunkGenerationTask>();
     let (completed_tx, completed_rx) = mpsc::channel::<GeneratedChunk>();
     let generation_rx = Arc::new(Mutex::new(generation_rx));
-    for worker_index in 0..CHUNK_WORKERS {
+    let mut performance=load_performance_settings();
+    let active_workers=performance.workers;
+    for worker_index in 0..active_workers {
         let worker_epoch = Arc::clone(&generation_epoch_shared);
         let worker_rx = Arc::clone(&generation_rx);
         let worker_tx = completed_tx.clone();
@@ -2285,7 +1785,7 @@ async fn main() {
             .spawn(move || {
                 // Cada worker mantém seu próprio cache para evitar contenção
                 // durante a geração paralela de chunks.
-                let mut base_cell_cache: HashMap<(i32, i32), bool> = HashMap::new();
+                let mut base_cell_cache = generation::rocks::MountainCache::default();
                 let mut cache_epoch = 0_u64;
                 loop {
                     // O mutex é liberado imediatamente após receber a tarefa;
@@ -2311,9 +1811,6 @@ async fn main() {
                         &task.biome_formations,
                         &mut base_cell_cache,
                     );
-                    if base_cell_cache.len() > 131_072 {
-                        base_cell_cache.clear();
-                    }
                     if task.epoch != worker_epoch.load(Ordering::Relaxed) {
                         continue;
                     }
@@ -2337,9 +1834,9 @@ async fn main() {
     let mut water_settings=std::array::from_fn(|i| load_water_settings_from_section(water_settings_section(i), initial_water_settings));
     let mut biome_size = load_biome_size();
     set_biome_size(biome_size);
-    let mut stone_density = load_scattered_stone_density();
+    let stone_density = load_scattered_stone_density();
     set_scattered_stone_density(stone_density);
-    let mut trees_density = load_tree_density();
+    let trees_density = load_tree_density();
     set_tree_density(trees_density);
     let (initial_stone_densities, initial_tree_densities) = load_biome_natural_densities();
     for i in 0..5 {
@@ -2350,12 +1847,12 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
     let mut show_performance = false;
-    let mut debug_options = [true; 9];
+    let mut debug_options = saved_debug.indicators;
     let mut system_info = sysinfo::System::new();
     let mut gpu_counter = GpuUsageCounter::new();
     let mut gpu_usage = None;
@@ -2363,7 +1860,8 @@ async fn main() {
     let mut cpu_usage = 0.0_f32;
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
-    let mut draft_fields: [String; 125] = std::array::from_fn(|_| String::new());
+    let mut draft_fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
+    sync_performance_fields(&mut draft_fields,performance);
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -2383,26 +1881,17 @@ async fn main() {
     draft_fields[16] = settings.medium_weight.to_string();
     draft_fields[17] = settings.detail_weight.to_string();
     draft_fields[18] = settings.cellular_neighbors.to_string();
-    for (i, value) in [initial_water_settings.lake_rarity, initial_water_settings.river_rarity, initial_water_settings.river_width,
-        initial_water_settings.river_length, initial_water_settings.distance, initial_water_settings.river_sinuosity,
-        initial_water_settings.lake_size, initial_water_settings.lake_sinuosity].iter().enumerate() {
-        draft_fields[19 + i] = value.to_string();
-    }
-    for i in 0..5 { for (offset,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[85+i*8+offset]=value.to_string(); } }
+    for (i,value) in water_values(initial_water_settings).iter().enumerate() { draft_fields[water_field_base(0)+i]=value.to_string(); }
+    for i in 0..5 { for (offset,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[water_field_base(i+1)+offset]=value.to_string(); } }
     draft_fields[27] = load_biome_size().to_string();
     draft_fields[28] = (load_scattered_stone_density() * 100.0).to_string();
     draft_fields[29] = (load_tree_density() * 100.0).to_string();
     for i in 0..5 {
-        let base = 30 + i * 11;
+        let base = biome_field_base(i);
         let f = biome_formations[i];
-        for (offset, value) in [f.mountain_size, f.mountain_spacing, f.small_group_frequency,
-            f.irregularity, f.regional_concentration, f.detail, f.large_group_frequency,
-            f.medium_group_frequency].iter().enumerate() {
-            draft_fields[base + offset] = value.to_string();
-        }
-        draft_fields[base + 8] = if f.fill_mountain_holes { "1" } else { "0" }.to_owned();
-        draft_fields[base + 9] = (initial_stone_densities[i] * 100.0).to_string();
-        draft_fields[base + 10] = (initial_tree_densities[i] * 100.0).to_string();
+        for (offset,value) in f.values().iter().enumerate() {draft_fields[base+offset]=value.to_string();}
+        draft_fields[base+FORMATION_FIELDS]=(initial_stone_densities[i]*100.0).to_string();
+        draft_fields[base+FORMATION_FIELDS+1]=(initial_tree_densities[i]*100.0).to_string();
     }
     let mut focused_field = 0usize;
     let mut selected_page = 4usize;
@@ -2410,8 +1899,8 @@ async fn main() {
     let mut biome_tab = 0usize;
     let mut water_tab = 0usize;
     let mut debug_tab = 0usize;
-    let mut visualize_biomes = false;
-    let mut visualize_natural_elements = true;
+    let mut visualize_biomes = saved_debug.visualize_biomes;
+    let mut visualize_natural_elements = saved_debug.visualize_natural_elements;
     let mut menu_status = String::new();
 
     loop {
@@ -2431,7 +1920,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -2490,9 +1979,9 @@ async fn main() {
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
                 if VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed) {
-                    let mesh = if zoom >= 0.45 {
+                    let mesh = if zoom >= performance.lod_near {
                         &chunk.mesh
-                    } else if zoom >= 0.18 {
+                    } else if zoom >= performance.lod_medium {
                         &chunk.medium_mesh
                     } else {
                         &chunk.far_mesh
@@ -2505,25 +1994,36 @@ async fn main() {
             }
         }
 
-        // Grade 15x15 em coordenadas do mundo, alinhada às células de geração.
-        // O centro acompanha a câmera; o tamanho visual muda com o zoom.
+        set_default_camera();
+        // Grade 15x15 projetada do plano do chão para a tela, sem teste de
+        // profundidade. A projeção usa a mesma câmera vertical e o mesmo
+        // FOV do mundo: mantém a escala real e não depende da altura das pedras.
         if show_performance && debug_options[8] {
-            let line_color = Color::from_rgba(0, 0, 0, 150);
+            let line_color = Color::from_rgba(0, 0, 0, 220);
             let center_cell_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID;
             let center_cell_y = (camera_center.y / ROCK_GRID).floor() * ROCK_GRID;
             let min_x = center_cell_x - ROCK_GRID * 7.0;
             let max_x = min_x + ROCK_GRID * 15.0;
             let min_y = center_cell_y - ROCK_GRID * 7.0;
             let max_y = min_y + ROCK_GRID * 15.0;
+            let pixels_per_unit = screen_height() / (2.0 * half_view_height);
+            let project = |x: f32, z: f32| {
+                vec2(
+                    screen_width() * 0.5 + (x - camera_center.x) * pixels_per_unit,
+                    screen_height() * 0.5 + (z - camera_center.y) * pixels_per_unit,
+                )
+            };
             for i in 0..=15 {
                 let x = min_x + i as f32 * ROCK_GRID;
                 let y = min_y + i as f32 * ROCK_GRID;
-                draw_line_3d(vec3(x, 0.5, min_y), vec3(x, 0.5, max_y), line_color);
-                draw_line_3d(vec3(min_x, 0.5, y), vec3(max_x, 0.5, y), line_color);
+                let a = project(x, min_y);
+                let b = project(x, max_y);
+                let c = project(min_x, y);
+                let d = project(max_x, y);
+                draw_line(a.x, a.y, b.x, b.y, 1.0, line_color);
+                draw_line(c.x, c.y, d.x, d.y, 1.0, line_color);
             }
         }
-
-        set_default_camera();
         if show_performance {
             if last_system_refresh.elapsed() >= Duration::from_millis(500) {
                 system_info.refresh_cpu();
@@ -2548,64 +2048,65 @@ async fn main() {
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let current_debug=DebugSettings{indicators:debug_options,visualize_biomes,visualize_natural_elements};
+            if current_debug!=saved_debug {
+                match save_debug_settings(current_debug) {
+                    Ok(())=>{saved_debug=current_debug;}
+                    Err(error)=>{
+                        eprintln!("Nao foi possivel salvar as preferencias do Debug: {error}");
+                        menu_status=format!("Falha ao salvar Debug: {error}");
+                        // Não confirma uma alteração que não foi gravada.
+                        debug_options=saved_debug.indicators;
+                        visualize_biomes=saved_debug.visualize_biomes;
+                        visualize_natural_elements=saved_debug.visualize_natural_elements;
+                        VISUALIZE_BIOMES.store(visualize_biomes,Ordering::Relaxed);
+                        VISUALIZE_NATURAL_ELEMENTS.store(visualize_natural_elements,Ordering::Relaxed);
+                    }
+                }
+            }
             match action {
                 MenuAction::Save => {
-                    if selected_page == 0 {
-                        let parsed: Option<[f32; 10]> = (|| Some([
-                            draft_fields[8].parse().ok()?, draft_fields[9].parse().ok()?,
-                            draft_fields[10].parse().ok()?, draft_fields[11].parse().ok()?,
-                            draft_fields[12].parse().ok()?, draft_fields[3].parse().ok()?,
-                            draft_fields[1].parse().ok()?, draft_fields[50].parse().ok()?,
-                            draft_fields[51].parse().ok()?, draft_fields[52].parse().ok()?,
-                        ]))();
-                        if let Some(v) = parsed {
-                            let valid = v.iter().all(|x| x.is_finite())
-                                && v[0] > 0.0 && v[1] > 0.0 && (0.0..=1.0).contains(&v[2])
-                                && v[3] >= 0.0 && v[4] >= 0.0 && v[5] > 0.0
-                                && v[6] > 0.0 && (0.0..=3.0).contains(&v[7])
-                                && (0.0..=3.0).contains(&v[8]) && (v[9] == 0.0 || v[9] == 1.0);
-                            if valid {
-                                let updated = GenerationSettings {
-                                    mountain_size:v[0], mountain_spacing:v[1], small_group_frequency:v[2],
-                                    irregularity:v[3], regional_concentration:v[4], rock_height:v[5],
-                                    detail:v[6], large_group_frequency:v[7], medium_group_frequency:v[8],
-                                    fill_mountain_holes:v[9] >= 0.5, ..settings
-                                };
-                                match save_settings(&updated, &camera_settings) {
-                                    Ok(()) => {
-                                        settings = updated;
-                                        generation_epoch = generation_epoch.wrapping_add(1);
-                                        generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
-                                        in_progress_chunks.clear();
-                                        chunks.clear();
-                                        pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
-                                        menu_status = "Parametros das formacoes salvos; mundo regenerado.".to_owned();
-                                    }
-                                    Err(e) => menu_status = format!("Nao foi possivel salvar: {}", e),
+                    if selected_page == 5 {
+                        let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..].iter().map(String::as_str).collect();
+                        if let Some(updated)=PerformanceSettings::parse(&values) {
+                            match save_performance_settings(updated) {
+                                Ok(())=>{
+                                    performance=updated;
+                                    menu_status=if updated.workers!=active_workers {
+                                        "Desempenho salvo. Reinicie para alterar o numero de threads."
+                                    } else {"Desempenho salvo e aplicado."}.to_owned();
                                 }
-                            } else { menu_status = "Verifique os limites dos parametros; valores invalidos ou fora da faixa.".to_owned(); }
-                        } else { menu_status = "Preencha todos os campos com numeros validos.".to_owned(); }
+                                Err(e)=>menu_status=format!("Nao foi possivel salvar: {e}"),
+                            }
+                        } else {
+                            let available=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(2).max(2);
+                            menu_status=format!("Confira inteiros positivos, cache >= 0, LOD completo > medio > 0 e threads de 1 a {available}.");
+                        }
                     } else if selected_page == 2 {
-                        let base=if water_tab==0 {19} else {85+(water_tab-1)*8};
-                        let parsed: Option<[f32;8]>=(|| Some(std::array::from_fn(|i| draft_fields[base+i].parse::<f32>().unwrap_or(f32::NAN))))();
+                        let base=water_field_base(water_tab);
+                        let parsed: Option<[f32;9]>=(|| Some(std::array::from_fn(|i| draft_fields[base+i].parse::<f32>().unwrap_or(f32::NAN))))();
                         if let Some(v)=parsed {
-                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[5]>=0.0&&v[6]>0.0&&v[7]>=0.0;
+                            let valid=valid_water_settings(water_settings_from_values(v));
                             if valid {
                                 let updated=water_settings_from_values(v);
                                 let section=if water_tab==0 {"water"} else {water_settings_section(water_tab-1)};
                                 match save_water_settings_section(section,&updated) {
                                     Ok(())=>{
-                                        if water_tab>0 {water_settings[water_tab-1]=updated;}
+                                        if water_tab>0 {water_settings[water_tab-1]=updated;} else {
+                                            for i in 0..5 {
+                                                water_settings[i]=load_water_settings_from_section(water_settings_section(i),updated);
+                                                for (j,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[water_field_base(i+1)+j]=value.to_string(); }
+                                            }
+                                         }
                                         generation_epoch=generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                         in_progress_chunks.clear();chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                                         menu_status="Configuracoes dos corpos d'agua salvas; mundo regenerado.".to_owned();
                                     },
                                     Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e),
                                 }
-                            } else {menu_status="Valores invalidos: raridades entre 0 e 1; dimensoes e distancia maiores que zero.".to_owned();}
+                            } else {menu_status="Valores invalidos ou custo excessivo: chances 0-100, distancias >= 1; ajuste dimensoes/distancias.".to_owned();}
                         }
                     } else if selected_page == 4 {
                         let size = draft_fields[27].parse::<f32>().ok();
@@ -2615,39 +2116,16 @@ async fn main() {
                             let mut stone_densities = [0.0; 5];
                             let mut tree_densities = [0.0; 5];
                             for i in 0..5 {
-                                let base = 30 + i * 11;
-                                parsed_formations[i] = BiomeFormationSettings {
-                                    mountain_size: draft_fields[base].parse().ok()?,
-                                    mountain_spacing: draft_fields[base + 1].parse().ok()?,
-                                    small_group_frequency: draft_fields[base + 2].parse().ok()?,
-                                    irregularity: draft_fields[base + 3].parse().ok()?,
-                                    regional_concentration: draft_fields[base + 4].parse().ok()?,
-                                    detail: draft_fields[base + 5].parse().ok()?,
-                                    large_group_frequency: draft_fields[base + 6].parse().ok()?,
-                                    medium_group_frequency: draft_fields[base + 7].parse().ok()?,
-                                    fill_mountain_holes: {
-                                        let value = draft_fields[base + 8].parse::<f32>().ok()?;
-                                        if value != 0.0 && value != 1.0 { return None; }
-                                        value >= 0.5
-                                    },
-                                };
-                                stone_densities[i] = draft_fields[base + 9].parse::<f32>().ok()? / 100.0;
-                                tree_densities[i] = draft_fields[base + 10].parse::<f32>().ok()? / 100.0;
+                                let base = biome_field_base(i);
+                                let values=std::array::from_fn(|j|draft_fields[base+j].parse::<f32>().unwrap_or(f32::NAN));
+                                parsed_formations[i]=BiomeFormationSettings::from_values(values)?;
+                                stone_densities[i]=draft_fields[base+FORMATION_FIELDS].parse::<f32>().ok()? / 100.0;
+                                tree_densities[i]=draft_fields[base+FORMATION_FIELDS+1].parse::<f32>().ok()? / 100.0;
                             }
                             Some((parsed_formations, stone_densities, tree_densities))
                         })();
                         if let (Some(size), Some(rock_height), Some((formations, stone_densities, tree_densities))) = (size, rock_height, parsed) {
-                            let formation_values_valid = formations.iter().all(|f|
-                                f.mountain_size.is_finite() && (0.1..=5.0).contains(&f.mountain_size)
-                                && f.mountain_spacing.is_finite() && (0.1..=5.0).contains(&f.mountain_spacing)
-                                && f.small_group_frequency.is_finite() && (0.0..=1.0).contains(&f.small_group_frequency)
-                                && f.irregularity.is_finite() && (0.0..=5.0).contains(&f.irregularity)
-                                && f.regional_concentration.is_finite() && (0.0..=1.0).contains(&f.regional_concentration)
-                                && f.detail.is_finite() && (0.01..=2.0).contains(&f.detail)
-                                && f.large_group_frequency.is_finite() && (0.0..=3.0).contains(&f.large_group_frequency)
-                                && f.medium_group_frequency.is_finite() && (0.0..=3.0).contains(&f.medium_group_frequency));
                             let valid = size.is_finite() && size > 0.0 && rock_height.is_finite() && rock_height > 0.0
-                                && formation_values_valid
                                 && stone_densities.iter().chain(tree_densities.iter()).all(|v| v.is_finite() && (0.0..=1.0).contains(v));
                             if valid {
                                 let updated_settings = GenerationSettings { rock_height, ..settings };
@@ -2669,7 +2147,7 @@ async fn main() {
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                         in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
@@ -2678,26 +2156,8 @@ async fn main() {
                                 menu_status = "Valores invalidos: tamanho dos biomas > 0; altura > 0; confira os limites dos parametros e densidades (0-100%).".to_owned();
                             }
                         } else {
-                            menu_status = "Preencha todos os campos dos biomas com numeros validos.".to_owned();
+                            menu_status = "Confira tamanhos inteiros positivos (min <= max), chances/ocupacoes 0-100 e custo de busca.".to_owned();
                         }
-                    } else if selected_page==2 {
-                        let parsed:Option<[f32;8]>=(||Some([draft_fields[19].parse().ok()?,draft_fields[20].parse().ok()?,draft_fields[21].parse().ok()?,draft_fields[22].parse().ok()?,draft_fields[23].parse().ok()?,draft_fields[24].parse().ok()?,draft_fields[25].parse().ok()?,draft_fields[26].parse().ok()?]))();
-                        if let Some(v)=parsed {
-                            let valid=v.iter().all(|x|x.is_finite())&&(0.0..=1.0).contains(&v[0])&&(0.0..=1.0).contains(&v[1])&&v[2]>0.0&&v[3]>0.0&&v[4]>0.0&&v[6]>0.0;
-                            if valid { let updated=WaterSettings{lake_rarity:v[0],river_rarity:v[1],river_width:v[2],river_length:v[3],distance:v[4],river_sinuosity:v[5],lake_size:v[6],lake_sinuosity:v[7]};
-                                match save_water_settings_section("water",&updated){Ok(())=>{
-                                    for i in 0..5 {
-                                        water_settings[i]=load_water_settings_from_section(water_settings_section(i),updated);
-                                    }
-                                    generation_epoch=generation_epoch.wrapping_add(1);
-                                    generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
-                                    in_progress_chunks.clear();
-                                    chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                    update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
-                                    menu_status="Parametros dos corpos d'agua salvos; mundo regenerado.".to_owned();
-                                },Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e)}
-                            } else {menu_status="Valores invalidos. Confira as faixas indicadas.".to_owned();}
-                        } else {menu_status="Preencha os seis campos com numeros validos.".to_owned();}
                     } else {
                         let parsed: Option<[f32; 4]> = (|| Some([
                             draft_fields[4].parse().ok()?, draft_fields[5].parse().ok()?,
@@ -2720,38 +2180,17 @@ async fn main() {
                     }
                 }
                 MenuAction::Reset => {
-                    if selected_page == 0 {
-                        let defaults = GenerationSettings::default();
-                        match save_settings(&defaults, &camera_settings) {
-                            Ok(()) => {
-                                settings = defaults;
-                                draft_fields[0] = settings.broad.to_string();
-                                draft_fields[1] = settings.detail.to_string();
-                                draft_fields[2] = settings.island_threshold.to_string();
-                                draft_fields[3] = settings.rock_height.to_string();
-                                draft_fields[8] = settings.mountain_size.to_string();
-                                draft_fields[9] = settings.mountain_spacing.to_string();
-                                draft_fields[10] = settings.small_group_frequency.to_string();
-                                draft_fields[11] = settings.irregularity.to_string();
-                                draft_fields[12] = settings.regional_concentration.to_string();
-                                draft_fields[13] = settings.warp_amount.to_string();
-                                draft_fields[14] = settings.region_scale.to_string();
-                                draft_fields[15] = settings.broad_weight.to_string();
-                                draft_fields[16] = settings.medium_weight.to_string();
-                                draft_fields[17] = settings.detail_weight.to_string();
-                                draft_fields[18] = settings.cellular_neighbors.to_string();
-                                draft_fields[50] = settings.large_group_frequency.to_string();
-                                draft_fields[51] = settings.medium_group_frequency.to_string();
-                                draft_fields[52] = if settings.fill_mountain_holes { "1".to_owned() } else { "0".to_owned() };
-                                generation_epoch = generation_epoch.wrapping_add(1);
-                                generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
-                                in_progress_chunks.clear();
-                                chunks.clear();
-                                pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
-                                menu_status = "Valores padrao das formacoes restaurados.".to_owned();
+                    if selected_page == 5 {
+                        let defaults=PerformanceSettings::default();
+                        match save_performance_settings(defaults) {
+                            Ok(())=>{
+                                performance=defaults;
+                                sync_performance_fields(&mut draft_fields,defaults);
+                                menu_status=if defaults.workers!=active_workers {
+                                    "Padroes restaurados. Reinicie para alterar o numero de threads."
+                                } else {"Padroes de desempenho restaurados."}.to_owned();
                             }
-                            Err(e) => menu_status = format!("Nao foi possivel restaurar: {}", e),
+                            Err(e)=>menu_status=format!("Nao foi possivel restaurar: {e}"),
                         }
                     } else if selected_page == 4 {
                         let default_size = 2.0;
@@ -2775,22 +2214,16 @@ async fn main() {
                                     let biome = [Biome::Plains, Biome::Mountainous, Biome::Woodland, Biome::Stonefield, Biome::Swamp][i];
                                     set_biome_stone_density(biome, default_stone_densities[i]);
                                     set_biome_tree_density(biome, default_tree_densities[i]);
-                                    let base = 30 + i * 11;
-                                    for (offset, value) in [default_formation.mountain_size, default_formation.mountain_spacing,
-                                        default_formation.small_group_frequency, default_formation.irregularity,
-                                        default_formation.regional_concentration, default_formation.detail,
-                                        default_formation.large_group_frequency, default_formation.medium_group_frequency].iter().enumerate() {
-                                        draft_fields[base + offset] = value.to_string();
-                                    }
-                                    draft_fields[base + 8] = if default_formation.fill_mountain_holes { "1" } else { "0" }.to_owned();
-                                    draft_fields[base + 9] = (default_stone_densities[i] * 100.0).to_string();
-                                    draft_fields[base + 10] = (default_tree_densities[i] * 100.0).to_string();
+                                    let base = biome_field_base(i);
+                                    for (offset,value) in default_formation.values().iter().enumerate() {draft_fields[base+offset]=value.to_string();}
+                                    draft_fields[base+FORMATION_FIELDS]=(default_stone_densities[i]*100.0).to_string();
+                                    draft_fields[base+FORMATION_FIELDS+1]=(default_tree_densities[i]*100.0).to_string();
                                 }
                                 generation_epoch = generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                 menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
@@ -2800,16 +2233,17 @@ async fn main() {
                         let section=if water_tab==0 {"water"} else {water_settings_section(water_tab-1)};
                         match save_water_settings_section(section,&defaults){Ok(())=>{
                             if water_tab==0 {
-                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[19+offset]=value.to_string();}
+                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[water_field_base(0)+offset]=value.to_string();}
+                                 for i in 0..5 { water_settings[i]=load_water_settings_from_section(water_settings_section(i),defaults); for (j,value) in water_values(water_settings[i]).iter().enumerate() { draft_fields[water_field_base(i+1)+j]=value.to_string(); } }
                             } else {
                                 water_settings[water_tab-1]=defaults;
-                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[85+(water_tab-1)*8+offset]=value.to_string();}
+                                for (offset,value) in water_values(defaults).iter().enumerate(){draft_fields[water_field_base(water_tab)+offset]=value.to_string();}
                             }
                             generation_epoch=generation_epoch.wrapping_add(1);
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                             menu_status="Valores padrao da aba de corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
@@ -2833,5 +2267,39 @@ async fn main() {
             }
         }
         next_frame().await;
+    }
+}
+#[cfg(test)]
+mod performance_settings_tests {
+    use super::*;
+    #[test]
+    fn defaults_round_trip() {
+        let fields=PerformanceSettings::default().fields();
+        let values:Vec<_>=fields.iter().map(String::as_str).collect();
+        assert_eq!(PerformanceSettings::parse(&values).unwrap().fields(),fields);
+    }
+    #[test]
+    fn invalid_values_are_rejected() {
+        assert!(PerformanceSettings::parse(&["0","8","5","0.45","0.18","2"]).is_none());
+        assert!(PerformanceSettings::parse(&["8","8","-1","0.45","0.18","2"]).is_none());
+        assert!(PerformanceSettings::parse(&["8","8","5","0.18","0.45","2"]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod debug_settings_tests {
+    use super::*;
+    #[test]
+    fn all_toggles_round_trip() {
+        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false],visualize_biomes:true,visualize_natural_elements:false};
+        assert_eq!(DebugSettings::parse(&value.serialize()),value);
+    }
+    #[test]
+    fn missing_and_invalid_keys_keep_defaults() {
+        let value=DebugSettings::parse("grid=0\nfps=invalid\nvisualize_biomes=1\nunknown=0\n");
+        assert!(!value.indicators[8]);
+        assert!(value.indicators[0]);
+        assert!(value.visualize_biomes);
+        assert!(value.visualize_natural_elements);
     }
 }
