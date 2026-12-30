@@ -1012,9 +1012,54 @@ fn generate_chunk(
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
 // deixar a thread principal responsável pelo trabalho procedural.
-const CHUNK_WORKERS: usize = 2;
-const MAX_CHUNKS_IN_FLIGHT: usize = 8;
-const MAX_CHUNKS_LOADED_PER_FRAME: usize = 8;
+#[derive(Clone, Copy)]
+struct PerformanceSettings {
+    chunks_per_frame: usize,
+    chunks_in_flight: usize,
+    cache_seconds: f64,
+    lod_near: f32,
+    lod_medium: f32,
+    workers: usize,
+}
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {chunks_per_frame:8,chunks_in_flight:8,cache_seconds:5.0,lod_near:0.45,lod_medium:0.18,workers:2}
+    }
+}
+impl PerformanceSettings {
+    fn fields(self)->[String;6] {
+        [self.chunks_per_frame.to_string(),self.chunks_in_flight.to_string(),
+         self.cache_seconds.to_string(),self.lod_near.to_string(),self.lod_medium.to_string(),self.workers.to_string()]
+    }
+    fn parse(v:&[&str])->Option<Self> {
+        if v.len()!=6 {return None;}
+        let p=Self {chunks_per_frame:v[0].parse().ok()?,chunks_in_flight:v[1].parse().ok()?,
+            cache_seconds:v[2].parse().ok()?,lod_near:v[3].parse().ok()?,lod_medium:v[4].parse().ok()?,workers:v[5].parse().ok()?};
+        // Sem limites artificiais nos controles de chunks. O número de threads
+        // não pode exceder os processadores lógicos disponíveis (ou o padrão 2).
+        let available=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(2).max(2);
+        if p.chunks_per_frame==0 || p.chunks_in_flight==0 || p.workers==0 || p.workers>available
+            || !p.cache_seconds.is_finite() || p.cache_seconds<0.0
+            || !p.lod_near.is_finite() || !p.lod_medium.is_finite()
+            || p.lod_medium<=0.0 || p.lod_near<=p.lod_medium {return None;}
+        Some(p)
+    }
+}
+fn load_performance_settings()->PerformanceSettings {
+    if let Ok(contents)=read_settings_section("performance") {
+        let values:Vec<_>=contents.lines().map(str::trim).collect();
+        if let Some(p)=PerformanceSettings::parse(&values) {return p;}
+        eprintln!("Configuracoes de desempenho invalidas; usando padroes.");
+    }
+    PerformanceSettings::default()
+}
+fn save_performance_settings(p:PerformanceSettings)->std::io::Result<()> {
+    write_settings_section("performance",&(p.fields().join("\n")+"\n"))
+}
+fn sync_performance_fields(fields:&mut [String;DEV_FIELD_COUNT],p:PerformanceSettings) {
+    for (j,value) in p.fields().into_iter().enumerate() {fields[PERFORMANCE_FIELD_BASE+j]=value;}
+}
+
 fn update_loaded_chunks(
     camera_center: Vec2,
     half_view_width: f32,
@@ -1029,10 +1074,11 @@ fn update_loaded_chunks(
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
+    performance: &PerformanceSettings,
 ) {
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
     // na thread principal; o worker só produz vetores CPU sem recursos gráficos.
-    for _ in 0..MAX_CHUNKS_LOADED_PER_FRAME {
+    for _ in 0..performance.chunks_per_frame {
         let Ok(result) = completed_rx.try_recv() else { break };
         if result.epoch == generation_epoch {
             in_progress.remove(&(result.x, result.y));
@@ -1073,7 +1119,7 @@ fn update_loaded_chunks(
     });
 
     // Mantém uma quantidade limitada de trabalho pendente no worker.
-    while in_progress.len() < MAX_CHUNKS_IN_FLIGHT {
+    while in_progress.len() < performance.chunks_in_flight {
         let Some((x, y)) = pending.pop_front() else { break };
         queued.remove(&(x, y));
 
@@ -1110,7 +1156,7 @@ fn update_loaded_chunks(
     }
     chunks.retain(|&(x, y), chunk| {
         let visible = x >= min_x && x <= max_x && y >= min_y && y <= max_y;
-        visible || now.duration_since(chunk.last_visible) < Duration::from_secs(5)
+        visible || now.duration_since(chunk.last_visible).as_secs_f64() < performance.cache_seconds
     });
 }
 
@@ -1259,7 +1305,8 @@ fn save_biome_formation_settings(formations:&[BiomeFormationSettings;5])->std::i
     write_settings_section("biome_formations",&contents)
 }
 const BIOME_FIELD_COUNT:usize=FORMATION_FIELDS+2;
-const DEV_FIELD_COUNT:usize=139+5*BIOME_FIELD_COUNT;
+const PERFORMANCE_FIELD_BASE:usize=139+5*BIOME_FIELD_COUNT;
+const DEV_FIELD_COUNT:usize=PERFORMANCE_FIELD_BASE+6;
 fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 
 enum MenuAction { None, Save, Reset }
@@ -1283,7 +1330,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra")].iter().enumerate() {
+    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra"), (5, "Desempenho")].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == *page_id;
         let hover = rect.contains(vec2(mx, my));
@@ -1294,13 +1341,13 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,_=>0};
+            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,_=>0};
             *scroll = 0.0;
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 { 66.0 } else { 54.0 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else if *page == 5 { 6 } else { 8 };
     // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
     let grouped = *page == 4 && *biome_tab != 0;
     let separator_height = if grouped { 28.0 } else { 0.0 };
@@ -1337,6 +1384,36 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
             draw_text(&fields[index], rect.x + 12.0, rect.y + 32.0, 22.0, WHITE);
             if clicked && rect.contains(vec2(mx, my)) { *focused = index; }
         }
+    } else if *page == 5 {
+        draw_text("Desempenho",content_x,58.0,30.0,WHITE);
+        draw_text("Ajuste a geração, memória e nível de detalhe.",content_x,88.0,17.0,LIGHTGRAY);
+        let labels=["Chunks carregados por frame","Chunks em geração simultânea","Tempo de cache (segundos)",
+            "Zoom para LOD completo","Zoom para LOD médio","Threads de geração"];
+        let descriptions=["Máximo de chunks prontos integrados por frame.",
+            "Limite de tarefas pendentes ou em processamento.",
+            "Tempo fora da tela antes de descarregar; 0 desativa.",
+            "Acima deste zoom: geometria completa.",
+            "Abaixo deste zoom: geometria distante simplificada.",
+            "Processamento paralelo; alteração exige reiniciar."];
+        let viewport_height=(list_bottom-list_top).max(1.0);
+        unsafe {get_internal_gl().quad_gl.scissor(Some((content_x as i32,list_top as i32,
+            (sw-content_x-30.0).max(1.0) as i32,viewport_height as i32)));}
+        for j in 0..6 {
+            let index=PERFORMANCE_FIELD_BASE+j;
+            let y=list_top+j as f32*row_height-*scroll;
+            if y+row_height<=list_top || y>=list_bottom {continue;}
+            let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+            let hover=my>=list_top && my<list_bottom && rect.contains(vec2(mx,my));
+            draw_text(labels[j],content_x,y+19.0,19.0,WHITE);
+            draw_text(descriptions[j],content_x,y+43.0,14.0,GRAY);
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,
+                if *focused==index {Color::from_rgba(55,76,101,255)}
+                else if hover {Color::from_rgba(55,61,72,255)} else {Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index {SKYBLUE}else{GRAY});
+            draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
+            if clicked && hover {*focused=index;}
+        }
+        unsafe {get_internal_gl().quad_gl.scissor(None);}
     } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure rios e lagos de forma independente em cada bioma.",content_x,88.0,17.0,LIGHTGRAY);
@@ -1644,7 +1721,9 @@ async fn main() {
     let (generation_tx, generation_rx) = mpsc::channel::<ChunkGenerationTask>();
     let (completed_tx, completed_rx) = mpsc::channel::<GeneratedChunk>();
     let generation_rx = Arc::new(Mutex::new(generation_rx));
-    for worker_index in 0..CHUNK_WORKERS {
+    let mut performance=load_performance_settings();
+    let active_workers=performance.workers;
+    for worker_index in 0..active_workers {
         let worker_epoch = Arc::clone(&generation_epoch_shared);
         let worker_rx = Arc::clone(&generation_rx);
         let worker_tx = completed_tx.clone();
@@ -1715,7 +1794,7 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -1729,6 +1808,7 @@ async fn main() {
     let mut memory_used_mb = 0.0_f64;
     let mut memory_total_mb = 0.0_f64;
     let mut draft_fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
+    sync_performance_fields(&mut draft_fields,performance);
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -1787,7 +1867,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -1846,9 +1926,9 @@ async fn main() {
                 // Perto: malha completa. Distância média: blocos 2x2.
                 // Longe: blocos 4x4, com bem menos geometria.
                 if VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed) {
-                    let mesh = if zoom >= 0.45 {
+                    let mesh = if zoom >= performance.lod_near {
                         &chunk.mesh
-                    } else if zoom >= 0.18 {
+                    } else if zoom >= performance.lod_medium {
                         &chunk.medium_mesh
                     } else {
                         &chunk.far_mesh
@@ -1917,7 +1997,23 @@ async fn main() {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
             match action {
                 MenuAction::Save => {
-                    if selected_page == 2 {
+                    if selected_page == 5 {
+                        let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..].iter().map(String::as_str).collect();
+                        if let Some(updated)=PerformanceSettings::parse(&values) {
+                            match save_performance_settings(updated) {
+                                Ok(())=>{
+                                    performance=updated;
+                                    menu_status=if updated.workers!=active_workers {
+                                        "Desempenho salvo. Reinicie para alterar o numero de threads."
+                                    } else {"Desempenho salvo e aplicado."}.to_owned();
+                                }
+                                Err(e)=>menu_status=format!("Nao foi possivel salvar: {e}"),
+                            }
+                        } else {
+                            let available=std::thread::available_parallelism().map(|n|n.get()).unwrap_or(2).max(2);
+                            menu_status=format!("Confira inteiros positivos, cache >= 0, LOD completo > medio > 0 e threads de 1 a {available}.");
+                        }
+                    } else if selected_page == 2 {
                         let base=water_field_base(water_tab);
                         let parsed: Option<[f32;9]>=(|| Some(std::array::from_fn(|i| draft_fields[base+i].parse::<f32>().unwrap_or(f32::NAN))))();
                         if let Some(v)=parsed {
@@ -1936,7 +2032,7 @@ async fn main() {
                                         generation_epoch=generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                         in_progress_chunks.clear();chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                                         menu_status="Configuracoes dos corpos d'agua salvas; mundo regenerado.".to_owned();
                                     },
                                     Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e),
@@ -1982,7 +2078,7 @@ async fn main() {
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                         in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
@@ -2015,7 +2111,19 @@ async fn main() {
                     }
                 }
                 MenuAction::Reset => {
-                    if selected_page == 4 {
+                    if selected_page == 5 {
+                        let defaults=PerformanceSettings::default();
+                        match save_performance_settings(defaults) {
+                            Ok(())=>{
+                                performance=defaults;
+                                sync_performance_fields(&mut draft_fields,defaults);
+                                menu_status=if defaults.workers!=active_workers {
+                                    "Padroes restaurados. Reinicie para alterar o numero de threads."
+                                } else {"Padroes de desempenho restaurados."}.to_owned();
+                            }
+                            Err(e)=>menu_status=format!("Nao foi possivel restaurar: {e}"),
+                        }
+                    } else if selected_page == 4 {
                         let default_size = 2.0;
                         let default_settings = GenerationSettings::default();
                         let default_formation = BiomeFormationSettings::from_generation(&default_settings);
@@ -2046,7 +2154,7 @@ async fn main() {
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations);
+                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
                                 menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
@@ -2066,7 +2174,7 @@ async fn main() {
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations);
+                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
                             menu_status="Valores padrao da aba de corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
@@ -2090,5 +2198,21 @@ async fn main() {
             }
         }
         next_frame().await;
+    }
+}
+#[cfg(test)]
+mod performance_settings_tests {
+    use super::*;
+    #[test]
+    fn defaults_round_trip() {
+        let fields=PerformanceSettings::default().fields();
+        let values:Vec<_>=fields.iter().map(String::as_str).collect();
+        assert_eq!(PerformanceSettings::parse(&values).unwrap().fields(),fields);
+    }
+    #[test]
+    fn invalid_values_are_rejected() {
+        assert!(PerformanceSettings::parse(&["0","8","5","0.45","0.18","2"]).is_none());
+        assert!(PerformanceSettings::parse(&["8","8","-1","0.45","0.18","2"]).is_none());
+        assert!(PerformanceSettings::parse(&["8","8","5","0.18","0.45","2"]).is_none());
     }
 }
