@@ -19,6 +19,7 @@ pub(crate) fn compose(
     water_rivers: &[rivers::RiverRoute],
     stone_candidate_mask: &[bool],
     tree_candidates: Vec<(i32, i32, f32, f32, f32)>,
+    ore_settings: &[ores::OreSettings; 4],
 ) -> ComposedChunk {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
     let mut rocks = Vec::new();
@@ -105,7 +106,7 @@ pub(crate) fn compose(
         }
     }
 
-    let ores = ores::for_rocks(chunk_x, chunk_y, &rocks);
+    let ores = ores::for_rocks(chunk_x, chunk_y, &rocks, ore_settings);
     ComposedChunk { rocks, water_cells, trees, rock_mask, ores }
 }
 
@@ -200,12 +201,12 @@ pub(crate) mod ores {
 
     // Máscara compacta: somente células originalmente ocupadas por rochas
     // recebem minério. Não altera a composição nem as malhas existentes.
-    pub(crate) fn for_rocks(chunk_x: i32, chunk_y: i32, rocks: &[Rock]) -> Vec<Option<Ore>> {
+    pub(crate) fn for_rocks(chunk_x: i32, chunk_y: i32, rocks: &[Rock], settings: &[OreSettings; 4]) -> Vec<Option<Ore>> {
         let mut result = vec![None; (CHUNK_CELLS * CHUNK_CELLS) as usize];
         if rocks.is_empty() { return result; }
         let x = chunk_x * CHUNK_CELLS;
         let y = chunk_y * CHUNK_CELLS;
-        let deposits = deposits_for_bounds(x, y, x + CHUNK_CELLS - 1, y + CHUNK_CELLS - 1, &SETTINGS);
+        let deposits = deposits_for_bounds(x, y, x + CHUNK_CELLS - 1, y + CHUNK_CELLS - 1, settings);
         for rock in rocks {
             let gx = (rock.position.x / ROCK_GRID).floor() as i32;
             let gy = (rock.position.y / ROCK_GRID).floor() as i32;
@@ -249,8 +250,8 @@ pub(crate) mod ores {
                     position: vec2((x+i) as f32 * ROCK_GRID + ROCK_GRID/2.0, ROCK_GRID/2.0),
                     color: GRAY,
                 }).collect();
-                let a = for_rocks(cx, 0, &rocks);
-                assert_eq!(a, for_rocks(cx, 0, &rocks));
+                let a = for_rocks(cx, 0, &rocks, &SETTINGS);
+                assert_eq!(a, for_rocks(cx, 0, &rocks, &SETTINGS));
                 assert!(a[CHUNK_CELLS as usize..].iter().all(Option::is_none));
                 found |= a.iter().any(Option::is_some);
             }
