@@ -1335,6 +1335,19 @@ mod mining_tests {
     use super::*;
 
     #[test]
+    fn ore_menu_saves_zero_frequency_in_every_tab() {
+        let mut fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
+        sync_ore_fields(&mut fields, &DEFAULT_ORES);
+        for i in 0..4 { fields[ORE_FIELD_BASE+i*2+1] = "0".to_owned(); }
+        let updated = parse_ore_fields(&fields).expect("zero is valid for every ore");
+        assert!(updated.iter().all(|ore| ore.frequency == 0.0));
+        fields[ORE_FIELD_BASE+7] = "100".to_owned();
+        let updated = parse_ore_fields(&fields).unwrap();
+        assert_eq!(updated[3].frequency, 1.0);
+        assert!(updated[..3].iter().all(|ore| ore.frequency == 0.0));
+    }
+
+    #[test]
     fn mined_ground_uses_ore_color_or_dark_gray() {
         use generation::composition::ores::Ore;
         let rock = Color::new(0.4, 0.4, 0.42, 1.0);
@@ -1544,6 +1557,19 @@ fn ore_values_valid(radius: f32, frequency: f32) -> bool {
     radius.is_finite() && radius >= 0.0 && frequency.is_finite() && (0.0..=100.0).contains(&frequency)
 }
 
+// Salvar aplica todos os campos editados, inclusive os das abas não visíveis.
+fn parse_ore_fields(fields: &[String; DEV_FIELD_COUNT]) -> Option<[OreSettings; 4]> {
+    let mut settings = DEFAULT_ORES;
+    for (i, setting) in settings.iter_mut().enumerate() {
+        let radius = fields[ORE_FIELD_BASE+i*2].parse::<f32>().ok()?;
+        let frequency = fields[ORE_FIELD_BASE+i*2+1].parse::<f32>().ok()?;
+        if !ore_values_valid(radius, frequency) { return None; }
+        setting.radius = radius;
+        setting.frequency = frequency / 100.0;
+    }
+    Some(settings)
+}
+
 fn load_ore_settings() -> [OreSettings; 4] {
     let mut settings = DEFAULT_ORES;
     if let Ok(contents) = read_settings_section("ores") {
@@ -1726,7 +1752,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         unsafe {get_internal_gl().quad_gl.scissor(None);}
     } else if *page == 6 {
         draw_text("Minérios",content_x,58.0,30.0,WHITE);
-        draw_text("Configure cada tipo de minério individualmente.",content_x,88.0,17.0,LIGHTGRAY);
+        draw_text("Edite cada minério; Salvar aplica todas as abas.",content_x,88.0,17.0,LIGHTGRAY);
         let tabs = ["Ferro","Cobre","Carvão","Ouro"];
         let gap=7.0;
         let tab_width=((sw-content_x-42.0)-gap*3.0)/4.0;
@@ -2382,24 +2408,19 @@ async fn main() {
             match action {
                 MenuAction::Save => {
                     if selected_page == 6 {
-                        let base=ORE_FIELD_BASE+ore_tab*2;
-                        let radius=draft_fields[base].parse::<f32>().unwrap_or(f32::NAN);
-                        let frequency=draft_fields[base+1].parse::<f32>().unwrap_or(f32::NAN);
-                        if ore_values_valid(radius,frequency) {
-                            let mut updated=ore_settings;
-                            updated[ore_tab].radius=radius;
-                            updated[ore_tab].frequency=frequency/100.0;
+                        if let Some(updated)=parse_ore_fields(&draft_fields) {
                             match save_ore_settings(&updated) {
                                 Ok(())=>{
                                     ore_settings=updated;
+                                    sync_ore_fields(&mut draft_fields,&ore_settings);
                                     generation_epoch=generation_epoch.wrapping_add(1);
-                                generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
-                                in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                    menu_status="Configurações do minério salvas; mundo regenerado.".to_owned();
+                                    generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                    in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                    menu_status="Todos os minérios salvos; mundo regenerado.".to_owned();
                                 }
                                 Err(e)=>menu_status=format!("Não foi possível salvar: {e}"),
                             }
-                        } else {menu_status="Raio deve ser não negativo; frequência entre 0 e 100.".to_owned();}
+                        } else {menu_status="Confira todas as abas: raio >= 0 e frequência de 0 a 100.".to_owned();}
                     } else if selected_page == 5 {
                         let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..ORE_FIELD_BASE].iter().map(String::as_str).collect();
                         if let Some(updated)=PerformanceSettings::parse(&values) {
