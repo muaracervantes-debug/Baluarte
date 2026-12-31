@@ -1335,13 +1335,23 @@ mod mining_tests {
     use super::*;
 
     #[test]
+    fn old_ore_settings_preserve_radius_and_frequency() {
+        let settings=ore_settings_from_values(&[4.0,55.0,3.0,0.0,5.0,60.0,2.0,18.0]);
+        assert_eq!(settings[0].radius_min,4.0);
+        assert_eq!(settings[0].radius_max,4.0);
+        assert_eq!(settings[1].frequency,0.0);
+        assert!(!ore_values_valid(5.0,2.0,100.0));
+        assert!(ore_values_valid(0.0,0.0,100.0));
+    }
+
+    #[test]
     fn ore_menu_saves_zero_frequency_in_every_tab() {
         let mut fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
         sync_ore_fields(&mut fields, &DEFAULT_ORES);
-        for i in 0..4 { fields[ORE_FIELD_BASE+i*2+1] = "0".to_owned(); }
+        for i in 0..4 { fields[ORE_FIELD_BASE+i*ORE_FIELD_COUNT+2] = "0".to_owned(); }
         let updated = parse_ore_fields(&fields).expect("zero is valid for every ore");
         assert!(updated.iter().all(|ore| ore.frequency == 0.0));
-        fields[ORE_FIELD_BASE+7] = "100".to_owned();
+        fields[ORE_FIELD_BASE+11] = "100".to_owned();
         let updated = parse_ore_fields(&fields).unwrap();
         assert_eq!(updated[3].frequency, 1.0);
         assert!(updated[..3].iter().all(|ore| ore.frequency == 0.0));
@@ -1551,50 +1561,61 @@ fn save_biome_formation_settings(formations:&[BiomeFormationSettings;5])->std::i
 const BIOME_FIELD_COUNT:usize=FORMATION_FIELDS+2;
 const PERFORMANCE_FIELD_BASE:usize=139+5*BIOME_FIELD_COUNT;
 const ORE_FIELD_BASE:usize=PERFORMANCE_FIELD_BASE+6;
-const DEV_FIELD_COUNT:usize=ORE_FIELD_BASE+8;
+const ORE_FIELD_COUNT:usize=3;
+const DEV_FIELD_COUNT:usize=ORE_FIELD_BASE+4*ORE_FIELD_COUNT;
 
-fn ore_values_valid(radius: f32, frequency: f32) -> bool {
-    radius.is_finite() && radius >= 0.0 && frequency.is_finite() && (0.0..=100.0).contains(&frequency)
+fn ore_values_valid(min: f32, max: f32, frequency: f32) -> bool {
+    min.is_finite() && max.is_finite() && min >= 0.0 && max >= min
+        && frequency.is_finite() && (0.0..=100.0).contains(&frequency)
 }
 
-// Salvar aplica todos os campos editados, inclusive os das abas não visíveis.
 fn parse_ore_fields(fields: &[String; DEV_FIELD_COUNT]) -> Option<[OreSettings; 4]> {
     let mut settings = DEFAULT_ORES;
     for (i, setting) in settings.iter_mut().enumerate() {
-        let radius = fields[ORE_FIELD_BASE+i*2].parse::<f32>().ok()?;
-        let frequency = fields[ORE_FIELD_BASE+i*2+1].parse::<f32>().ok()?;
-        if !ore_values_valid(radius, frequency) { return None; }
-        setting.radius = radius;
-        setting.frequency = frequency / 100.0;
+        let base=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;
+        let min=fields[base].parse::<f32>().ok()?;
+        let max=fields[base+1].parse::<f32>().ok()?;
+        let frequency=fields[base+2].parse::<f32>().ok()?;
+        if !ore_values_valid(min,max,frequency) { return None; }
+        setting.radius_min=min;
+        setting.radius_max=max;
+        setting.frequency=frequency/100.0;
     }
     Some(settings)
 }
 
-fn load_ore_settings() -> [OreSettings; 4] {
-    let mut settings = DEFAULT_ORES;
-    if let Ok(contents) = read_settings_section("ores") {
-        let values = parse_settings_values(&contents);
-        for i in 0..4 {
-            if let (Some(&radius), Some(&frequency)) = (values.get(i*2), values.get(i*2+1)) {
-                if ore_values_valid(radius, frequency) {
-                    settings[i].radius = radius;
-                    settings[i].frequency = frequency / 100.0;
-                }
-            }
+fn ore_settings_from_values(values: &[f32]) -> [OreSettings; 4] {
+    let mut settings=DEFAULT_ORES;
+    for (i, setting) in settings.iter_mut().enumerate() {
+        let (min,max,frequency)=match values.len() {
+            8 => (values[i*2],values[i*2],values[i*2+1]),
+            12 => (values[i*3],values[i*3+1],values[i*3+2]),
+            _ => break,
+        };
+        if ore_values_valid(min,max,frequency) {
+            setting.radius_min=min;
+            setting.radius_max=max;
+            setting.frequency=frequency/100.0;
         }
     }
     settings
 }
 
+fn load_ore_settings() -> [OreSettings; 4] {
+    read_settings_section("ores").map(|contents| ore_settings_from_values(&parse_settings_values(&contents))).unwrap_or(DEFAULT_ORES)
+}
+
 fn save_ore_settings(settings: &[OreSettings; 4]) -> std::io::Result<()> {
-    let contents = settings.iter().map(|v| format!("{}\n{}\n", v.radius, v.frequency * 100.0)).collect::<String>();
-    write_settings_section("ores", &contents)
+    let contents=settings.iter().map(|v| format!("{}\n{}\n{}\n",v.radius_min,v.radius_max,v.frequency*100.0)).collect::<String>();
+    write_settings_section("ores",&contents)
 }
 
 fn sync_ore_fields(fields: &mut [String; DEV_FIELD_COUNT], settings: &[OreSettings; 4]) {
-    for (i, value) in settings.iter().enumerate() {
-        fields[ORE_FIELD_BASE+i*2] = value.radius.to_string();
-        fields[ORE_FIELD_BASE+i*2+1] = (value.frequency*100.0).to_string();
+    for (i,value) in settings.iter().enumerate() {
+        let base=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;
+        fields[base]=value.radius_min.to_string();
+        fields[base+1]=value.radius_max.to_string();
+        fields[base+2]=(value.frequency*100.0).to_string();
     }
 }
 fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
@@ -1677,13 +1698,13 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,6=>ORE_FIELD_BASE+*ore_tab*2,_=>0};
+            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,6=>ORE_FIELD_BASE+*ore_tab*ORE_FIELD_COUNT,_=>0};
             *scroll = 0.0;
         }
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 || *page == 6 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 3 } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 4 } else { 8 };
     // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
     let grouped = *page == 4 && *biome_tab != 0;
     let separator_height = if grouped { 28.0 } else { 0.0 };
@@ -1763,20 +1784,20 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
             draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,if *ore_tab==i {SKYBLUE}else{GRAY});
             let tw=measure_text(label,None,19,1.0).width;
             draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,19.0,WHITE);
-            if clicked && hover {*ore_tab=i; *scroll=0.0; *focused=ORE_FIELD_BASE+i*2;}
+            if clicked && hover {*ore_tab=i; *scroll=0.0; *focused=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;}
         }
         // A amostra usa a mesma cor do chão revelado pela mineração.
         let [r, g, b] = DEFAULT_ORES[*ore_tab].color;
-        let swatch_y = list_top + 2.0 * row_height - *scroll;
+        let swatch_y = list_top + 3.0 * row_height - *scroll;
         if swatch_y >= list_top && swatch_y + row_height <= list_bottom {
             draw_text("Cor do minério", content_x, swatch_y + 24.0, 21.0, WHITE);
             draw_rectangle(input_x, swatch_y + 5.0, 40.0, 40.0, Color::from_rgba(r, g, b, 255));
             draw_rectangle_lines(input_x, swatch_y + 5.0, 40.0, 40.0, 1.5, GRAY);
         }
-        let labels=["Raio base","Frequência (%)"];
-        let descriptions=["Raio em células; 0 desativa o minério.","Chance por região de 16x16 células; 0 desativa."];
-        for i in 0..2 {
-            let index=ORE_FIELD_BASE+*ore_tab*2+i;
+        let labels=["Raio mínimo","Raio máximo","Frequência (%)"];
+        let descriptions=["Menor raio sorteado, em células.","Maior raio sorteado; 0 desativa o minério.","Chance por região de 16x16 células; 0 desativa."];
+        for i in 0..ORE_FIELD_COUNT {
+            let index=ORE_FIELD_BASE+*ore_tab*ORE_FIELD_COUNT+i;
             let y=list_top+i as f32*row_height-*scroll;
             if y < list_top || y+row_height>list_bottom {continue;}
             let rect=Rect::new(input_x,y+5.0,input_w,38.0);
@@ -2445,7 +2466,7 @@ async fn main() {
                                 }
                                 Err(e)=>menu_status=format!("Não foi possível salvar: {e}"),
                             }
-                        } else {menu_status="Confira todas as abas: raio >= 0 e frequência de 0 a 100.".to_owned();}
+                        } else {menu_status="Confira todas as abas: 0 <= raio mínimo <= máximo; frequência de 0 a 100.".to_owned();}
                     } else if selected_page == 5 {
                         let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..ORE_FIELD_BASE].iter().map(String::as_str).collect();
                         if let Some(updated)=PerformanceSettings::parse(&values) {
@@ -2566,9 +2587,10 @@ async fn main() {
                         match save_ore_settings(&updated) {
                             Ok(())=>{
                                 ore_settings=updated;
-                                let base=ORE_FIELD_BASE+ore_tab*2;
-                                draft_fields[base]=updated[ore_tab].radius.to_string();
-                                draft_fields[base+1]=(updated[ore_tab].frequency*100.0).to_string();
+                                let base=ORE_FIELD_BASE+ore_tab*ORE_FIELD_COUNT;
+                                draft_fields[base]=updated[ore_tab].radius_min.to_string();
+                                draft_fields[base+1]=updated[ore_tab].radius_max.to_string();
+                                draft_fields[base+2]=(updated[ore_tab].frequency*100.0).to_string();
                                 generation_epoch=generation_epoch.wrapping_add(1);
                                 generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                 in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
