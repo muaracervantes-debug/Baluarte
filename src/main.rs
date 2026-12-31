@@ -2051,6 +2051,61 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     MenuAction::None
 }
 
+// Menu independente do desenvolvedor; a lista pode receber construções futuramente.
+fn draw_construction_menu(scroll: &mut f32) {
+    let sw = screen_width();
+    let sh = screen_height();
+    let sidebar_w = (sw * 0.24).clamp(210.0, 300.0).min(sw * 0.45);
+    let content_x = sidebar_w + 24.0;
+    let top = 112.0;
+    let bottom = (sh - 24.0).max(top);
+    let viewport = bottom - top;
+    // A categoria inicial permanece vazia até a definição das construções.
+    let entries = ["Nenhuma construção disponível."];
+    let content_height = entries.len() as f32 * 54.0;
+    let max_scroll = (content_height - viewport).max(0.0);
+    let (mx, my) = mouse_position();
+    let (_, wheel) = mouse_wheel();
+    if mx >= sidebar_w && my >= top && my < bottom {
+        *scroll -= wheel * 32.0;
+    }
+    *scroll = (*scroll).clamp(0.0, max_scroll);
+
+    draw_rectangle(0.0, 0.0, sw, sh, Color::from_rgba(20, 23, 29, 255));
+    draw_rectangle(0.0, 0.0, sidebar_w, sh, Color::from_rgba(30, 35, 44, 255));
+    draw_text("Construções", 16.0, 42.0, 25.0, WHITE);
+    draw_text("CATEGORIAS", 16.0, 94.0, 17.0, GRAY);
+    draw_rectangle(12.0, 112.0, (sidebar_w - 24.0).max(0.0), 48.0,
+        Color::from_rgba(66, 83, 105, 255));
+    draw_text("Geral", 24.0, 143.0, 20.0, WHITE);
+    draw_text("E / Esc: fechar", 16.0, sh - 20.0, 16.0, LIGHTGRAY);
+    draw_text("Geral", content_x, 58.0, 30.0, WHITE);
+
+    if viewport > 0.0 && sw > content_x + 24.0 {
+        let track = Rect::new(sw - 18.0, top, 8.0, viewport);
+        if max_scroll > 0.0 {
+            let thumb_h = (viewport * viewport / content_height).max(24.0).min(viewport);
+            let travel = viewport - thumb_h;
+            if travel > 0.0 && is_mouse_button_down(MouseButton::Left)
+                && track.contains(vec2(mx, my)) {
+                *scroll = ((my - top - thumb_h * 0.5) / travel).clamp(0.0, 1.0) * max_scroll;
+            }
+            draw_rectangle(track.x, track.y, track.w, track.h, Color::from_rgba(39, 44, 54, 255));
+            draw_rectangle(track.x, top + travel * (*scroll / max_scroll), track.w, thumb_h,
+                Color::from_rgba(110, 130, 154, 255));
+        }
+        unsafe { get_internal_gl().quad_gl.scissor(Some((content_x as i32, top as i32,
+            (sw - content_x - 24.0) as i32, viewport as i32))); }
+        for (i, entry) in entries.iter().enumerate() {
+            let y = top + i as f32 * 54.0 - *scroll;
+            if y + 54.0 > top && y < bottom {
+                draw_text(entry, content_x, y + 26.0, 20.0, LIGHTGRAY);
+            }
+        }
+        unsafe { get_internal_gl().quad_gl.scissor(None); }
+    }
+}
+
 fn draw_performance_overlay(
     fps: f32,
     cpu_usage: f32,
@@ -2206,6 +2261,8 @@ async fn main() {
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
+    let mut construction_open = false;
+    let mut construction_scroll = 0.0_f32;
     let mut show_performance = false;
     let mut debug_options = saved_debug.indicators;
     let mut system_info = sysinfo::System::new();
@@ -2262,11 +2319,16 @@ async fn main() {
 
     loop {
         let delta = get_frame_time().min(0.05);
-        if is_key_pressed(KeyCode::Escape) { paused = !paused; }
+        if is_key_pressed(KeyCode::Escape) {
+            if construction_open { construction_open = false; }
+            else { paused = !paused; }
+        } else if !paused && is_key_pressed(KeyCode::E) {
+            construction_open = !construction_open;
+        }
         if is_key_pressed(KeyCode::Tab) { show_performance = !show_performance; }
 
         let (_, wheel_y) = mouse_wheel();
-        if !paused && wheel_y != 0.0 {
+        if !paused && !construction_open && wheel_y != 0.0 {
             // Cada movimento do scroll altera o zoom em um passo pequeno e previsível.
             let steps = wheel_y.clamp(-3.0, 3.0);
             target_zoom = (target_zoom + steps * camera_settings.zoom_step).clamp(camera_settings.min_zoom, camera_settings.max_zoom);
@@ -2278,7 +2340,7 @@ async fn main() {
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
         update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &ore_settings, &performance);
-        if !paused {
+        if !paused && !construction_open {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
             if is_key_down(KeyCode::S) { direction.y += 1.0; }
@@ -2299,7 +2361,7 @@ async fn main() {
             ..Default::default()
         };
 
-        if !paused && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
+        if !paused && !construction_open && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
             && is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = mouse_position();
             let scale = (camera_distance - settings.rock_height)
@@ -2432,6 +2494,9 @@ async fn main() {
                 zoom,
                 &<[bool; 8]>::try_from(&debug_options[..8]).expect("o painel usa oito indicadores"),
             );
+        }
+        if construction_open {
+            draw_construction_menu(&mut construction_scroll);
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut ore_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
