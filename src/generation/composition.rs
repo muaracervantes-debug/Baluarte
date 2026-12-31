@@ -132,7 +132,7 @@ pub(crate) mod ores {
     }
 
     pub(crate) const SETTINGS: [OreSettings; 4] = [
-        OreSettings { ore: Ore::Iron, color: [148, 98, 77], radius_min: 3, radius_max: 5, frequency: 0.55, salt: 11 },
+        OreSettings { ore: Ore::Iron, color: [148, 98, 77], radius_min: 3.0, radius_max: 5.0, frequency: 0.55, salt: 11 },
         OreSettings { ore: Ore::Copper, color: [184, 119, 65], radius_min: 2.25, radius_max: 3.75, frequency: 0.45, salt: 23 },
         OreSettings { ore: Ore::Coal, color: [48, 48, 52], radius_min: 3.75, radius_max: 6.25, frequency: 0.60, salt: 37 },
         OreSettings { ore: Ore::Gold, color: [210, 175, 55], radius_min: 1.5, radius_max: 2.5, frequency: 0.18, salt: 53 },
