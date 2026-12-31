@@ -1602,17 +1602,17 @@ fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 // Preferências do Debug, independentes da visibilidade temporária do Tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DebugSettings {
-    indicators: [bool;9],
+    indicators: [bool;10],
     visualize_biomes: bool,
     visualize_natural_elements: bool,
 }
 impl Default for DebugSettings {
     fn default()->Self {
-        Self {indicators:[true;9],visualize_biomes:false,visualize_natural_elements:true}
+        Self {indicators:[true,true,true,true,true,true,true,true,true,false],visualize_biomes:false,visualize_natural_elements:true}
     }
 }
-const DEBUG_INDICATOR_KEYS:[&str;9]=[
-    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid"
+const DEBUG_INDICATOR_KEYS:[&str;10]=[
+    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid","chunk_borders"
 ];
 impl DebugSettings {
     fn parse(contents:&str)->Self {
@@ -1647,7 +1647,7 @@ fn save_debug_settings(settings:DebugSettings)->std::io::Result<()> {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, ore_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, ore_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 10]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1683,7 +1683,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 || *page == 6 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 2 } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 2 } else { 8 };
     // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
     let grouped = *page == 4 && *biome_tab != 0;
     let separator_height = if grouped { 28.0 } else { 0.0 };
@@ -1931,13 +1931,14 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         if *debug_tab == 0 {
             draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 166.0, 16.0, LIGHTGRAY);
             let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
-                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual", "Grid"];
+                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual", "Grid", "Visualização de chunk"];
             let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
                 "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
                 "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
                 "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera.",
-                "Exibe a grade do mundo alinhada às células de geração; acompanha o zoom da câmera."];
-            for i in 0..9 {
+                "Exibe a grade do mundo alinhada às células de geração; acompanha o zoom da câmera.",
+                "Mostra linhas pretas nas bordas dos chunks."];
+            for i in 0..labels.len() {
                 let y = list_top + i as f32 * row_height - *scroll;
                 if y < list_top || y + row_height > list_bottom { continue; }
                 draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
@@ -2339,6 +2340,22 @@ async fn main() {
         // Grade 15x15 projetada do plano do chão para a tela, sem teste de
         // profundidade. A projeção usa a mesma câmera vertical e o mesmo
         // FOV do mundo: mantém a escala real e não depende da altura das pedras.
+        // Uma linha por fronteira visível, sem reconstruir malhas ou duplicar arestas.
+        if show_performance && debug_options[9] {
+            let pixels_per_unit = screen_height() / (2.0 * half_view_height);
+            let first_x = (view_left / CHUNK_SIZE).ceil() as i32;
+            let last_x = (view_right / CHUNK_SIZE).floor() as i32;
+            let first_y = (view_top / CHUNK_SIZE).ceil() as i32;
+            let last_y = (view_bottom / CHUNK_SIZE).floor() as i32;
+            for cx in first_x..=last_x {
+                let x = screen_width() * 0.5 + (cx as f32 * CHUNK_SIZE - camera_center.x) * pixels_per_unit;
+                draw_line(x, 0.0, x, screen_height(), 1.0, BLACK);
+            }
+            for cy in first_y..=last_y {
+                let y = screen_height() * 0.5 + (cy as f32 * CHUNK_SIZE - camera_center.y) * pixels_per_unit;
+                draw_line(0.0, y, screen_width(), y, 1.0, BLACK);
+            }
+        }
         if show_performance && debug_options[8] {
             let line_color = Color::from_rgba(0, 0, 0, 220);
             let center_cell_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID;
@@ -2662,7 +2679,7 @@ mod debug_settings_tests {
     use super::*;
     #[test]
     fn all_toggles_round_trip() {
-        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false],visualize_biomes:true,visualize_natural_elements:false};
+        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false,true],visualize_biomes:true,visualize_natural_elements:false};
         assert_eq!(DebugSettings::parse(&value.serialize()),value);
     }
     #[test]
