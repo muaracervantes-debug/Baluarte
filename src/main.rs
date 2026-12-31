@@ -1,6 +1,7 @@
 use macroquad::prelude::*;
 mod biomes;
 mod generation;
+use generation::composition::ores::{OreSettings, SETTINGS as DEFAULT_ORES};
 use generation::water::{water_settings_from_values, water_settings_section, water_values, valid_water_settings, WaterSettings};
 use generation::rocks::{BiomeFormationSettings, CATEGORY_FIELDS, FORMATION_FIELDS};
 use biomes::{sample_biome_weights, set_biome_size, set_scattered_stone_density, set_tree_density, set_biome_stone_density, set_biome_tree_density, Biome};
@@ -399,12 +400,16 @@ fn save_settings(settings: &GenerationSettings, camera: &CameraSettings) -> std:
 const CAMERA_HEIGHT: f32 = 2048.0;
 
 
+#[derive(Clone)]
 struct Rock {
     position: Vec2,
     color: Color,
 }
 
+type MinedCells = HashMap<(i32, i32), HashSet<(i32, i32)>>;
+
 struct Chunk {
+    source: generation::composition::ComposedChunk,
     // O chão é independente das formações rochosas e recebe as cores dos biomas.
     ground_mesh: Mesh,
     // Uma malha por nível de detalhe: terreno elevado e água compartilham o mesmo draw call.
@@ -439,6 +444,7 @@ impl CpuMesh {
 }
 
 struct ChunkData {
+    source: generation::composition::ComposedChunk,
     ground_mesh: CpuMesh,
     mesh: CpuMesh,
     water_mesh: CpuMesh,
@@ -455,6 +461,7 @@ struct ChunkGenerationTask {
     settings: GenerationSettings,
     water_settings: [WaterSettings; 5],
     biome_formations: [BiomeFormationSettings; 5],
+    ore_settings: [OreSettings; 4],
 }
 
 struct GeneratedChunk {
@@ -474,6 +481,7 @@ impl ChunkData {
         far_mesh.append(self.far_water_mesh);
 
         Chunk {
+            source: self.source,
             ground_mesh: self.ground_mesh.into_mesh(),
             mesh: near_mesh.into_mesh(),
             medium_mesh: medium_mesh.into_mesh(),
@@ -880,6 +888,7 @@ fn build_lod_rock_mesh(
     chunk_y: i32,
     settings: &GenerationSettings,
     stride: i32,
+    mined_cells: Option<&HashSet<(i32, i32)>>,
 ) -> CpuMesh {
     // Acumula as cores diretamente por bloco. A versão anterior criava
     // um Vec<Color> para cada bloco, gerando muitas alocações pequenas em
@@ -895,9 +904,26 @@ fn build_lod_rock_mesh(
         sums.3 += 1;
     }
 
+    // Somente blocos que contêm células mineradas precisam de geometria
+    // individual. Os demais conservam exatamente a simplificação original.
+    let mut damaged_counts: HashMap<(i32, i32), usize> = HashMap::new();
+    if let Some(cells) = mined_cells {
+        for &(gx, gy) in cells {
+            let bx = (gx - chunk_x * CHUNK_CELLS).div_euclid(stride);
+            let by = (gy - chunk_y * CHUNK_CELLS).div_euclid(stride);
+            *damaged_counts.entry((bx, by)).or_insert(0) += 1;
+        }
+    }
     let minimum_cells = (stride * stride + 1) / 2;
+    let mut detailed_blocks = HashSet::new();
     let mut blocks = HashMap::with_capacity(color_sums.len());
     for (key, (red, green, blue, count)) in color_sums {
+        if let Some(&removed) = damaged_counts.get(&key) {
+            if count + removed >= minimum_cells as usize {
+                detailed_blocks.insert(key);
+            }
+            continue;
+        }
         if count < minimum_cells as usize { continue; }
         let count = count as f32;
         blocks.insert(key, Color::new(red / count, green / count, blue / count, 1.0));
@@ -930,6 +956,43 @@ fn build_lod_rock_mesh(
         }
         if !blocks.contains_key(&(bx, by + 1)) {
             add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+        }
+    }
+    if !detailed_blocks.is_empty() {
+        let mut detailed_cells = HashMap::new();
+        for rock in rocks {
+            let (gx, gy) = rock_cell(rock);
+            let lx = gx - chunk_x * CHUNK_CELLS;
+            let ly = gy - chunk_y * CHUNK_CELLS;
+            if detailed_blocks.contains(&(lx / stride, ly / stride)) {
+                detailed_cells.insert((lx, ly), rock.color);
+            }
+        }
+        for (&(lx, ly), &color) in &detailed_cells {
+            let x0 = (chunk_x * CHUNK_CELLS + lx) as f32 * ROCK_GRID;
+            let z0 = (chunk_y * CHUNK_CELLS + ly) as f32 * ROCK_GRID;
+            let x1 = x0 + ROCK_GRID;
+            let z1 = z0 + ROCK_GRID;
+            let top = settings.rock_height;
+            add_quad(&mut mesh, [vec3(x0, top, z0), vec3(x0, top, z1),
+                vec3(x1, top, z1), vec3(x1, top, z0)], color);
+            let side = Color::new(color.r * 0.62, color.g * 0.62, color.b * 0.62, color.a);
+            let occupied = |x: i32, y: i32| {
+                detailed_cells.contains_key(&(x, y)) ||
+                    blocks.contains_key(&(x.div_euclid(stride), y.div_euclid(stride)))
+            };
+            if !occupied(lx - 1, ly) {
+                add_quad(&mut mesh, [vec3(x0, 0.0, z0), vec3(x0, 0.0, z1), vec3(x0, top, z1), vec3(x0, top, z0)], side);
+            }
+            if !occupied(lx + 1, ly) {
+                add_quad(&mut mesh, [vec3(x1, 0.0, z1), vec3(x1, 0.0, z0), vec3(x1, top, z0), vec3(x1, top, z1)], side);
+            }
+            if !occupied(lx, ly - 1) {
+                add_quad(&mut mesh, [vec3(x1, 0.0, z0), vec3(x0, 0.0, z0), vec3(x0, top, z0), vec3(x1, top, z0)], side);
+            }
+            if !occupied(lx, ly + 1) {
+                add_quad(&mut mesh, [vec3(x0, 0.0, z1), vec3(x1, 0.0, z1), vec3(x1, top, z1), vec3(x0, top, z1)], side);
+            }
         }
     }
     mesh
@@ -968,6 +1031,7 @@ fn generate_chunk(
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
+    ore_settings: &[OreSettings; 4],
     base_cell_cache: &mut generation::rocks::MountainCache,
 ) -> ChunkData {
     const MASK_WIDTH: usize = (CHUNK_CELLS + 2) as usize;
@@ -993,21 +1057,93 @@ fn generate_chunk(
     let tree_candidates = generation::trees::candidates_for_chunk(
         chunk_x, chunk_y, CHUNK_CELLS, ROCK_GRID, random01,
     );
-    let generation::composition::ComposedChunk { rocks, water_cells, trees, rock_mask } =
+    let source =
         generation::composition::compose(chunk_x, chunk_y, rock_mask, &water_lakes,
-            &water_rivers, &stone_candidate_mask, tree_candidates);
+            &water_rivers, &stone_candidate_mask, tree_candidates, ore_settings);
 
-    let ground_mesh = build_ground_mesh(chunk_x, chunk_y);
+    build_composed_chunk(chunk_x, chunk_y, settings,
+        source, &MinedCells::new())
+}
+
+fn cell_chunk(gx: i32, gy: i32) -> (i32, i32) {
+    (gx.div_euclid(CHUNK_CELLS), gy.div_euclid(CHUNK_CELLS))
+}
+
+fn rock_cell(rock: &Rock) -> (i32, i32) {
+    ((rock.position.x / ROCK_GRID).floor() as i32,
+     (rock.position.y / ROCK_GRID).floor() as i32)
+}
+
+fn is_mined(mined: &MinedCells, gx: i32, gy: i32) -> bool {
+    mined.get(&cell_chunk(gx, gy)).is_some_and(|cells| cells.contains(&(gx, gy)))
+}
+
+// A máscara de minérios usa a mesma grade local da composição original.
+fn ore_at_cell(ores: &[Option<generation::composition::ores::Ore>], gx: i32, gy: i32)
+    -> Option<generation::composition::ores::Ore>
+{
+    let index = (gy.rem_euclid(CHUNK_CELLS) * CHUNK_CELLS
+        + gx.rem_euclid(CHUNK_CELLS)) as usize;
+    ores.get(index).copied().flatten()
+}
+
+fn mined_ground_color(rock_color: Color, ore: Option<generation::composition::ores::Ore>) -> Color {
+    if let Some(kind) = ore {
+        if let Some(setting) = DEFAULT_ORES.iter().find(|setting| setting.ore == kind) {
+            let [r, g, b] = setting.color;
+            return Color::from_rgba(r, g, b, 255);
+        }
+    }
+    let shade = rock_color.r * 0.88;
+    Color::new(shade, shade, shade, 1.0)
+}
+
+fn build_composed_chunk(
+    chunk_x: i32, chunk_y: i32, settings: &GenerationSettings,
+    source: generation::composition::ComposedChunk, mined: &MinedCells,
+) -> ChunkData {
+    let mut ground_mesh = build_ground_mesh(chunk_x, chunk_y);
+    let mut rock_mask = source.rock_mask.clone();
+    let mut rocks = Vec::with_capacity(source.rocks.len());
+    let mut removed_cells = HashSet::new();
+    for rock in &source.rocks {
+        let (gx, gy) = rock_cell(rock);
+        if is_mined(mined, gx, gy) {
+            removed_cells.insert((gx, gy));
+            let x = gx as f32 * ROCK_GRID;
+            let z = gy as f32 * ROCK_GRID;
+            let color = mined_ground_color(rock.color, ore_at_cell(&source.ores, gx, gy));
+            add_quad(&mut ground_mesh, [
+                vec3(x, -0.9, z), vec3(x, -0.9, z + ROCK_GRID),
+                vec3(x + ROCK_GRID, -0.9, z + ROCK_GRID), vec3(x + ROCK_GRID, -0.9, z),
+            ], color);
+        } else {
+            rocks.push(rock.clone());
+        }
+    }
+    if !mined.is_empty() {
+        let width = (CHUNK_CELLS + 2) as usize;
+        for y in 0..width {
+            for x in 0..width {
+                if is_mined(mined, chunk_x * CHUNK_CELLS + x as i32 - 1,
+                    chunk_y * CHUNK_CELLS + y as i32 - 1) {
+                    rock_mask[y * width + x] = false;
+                }
+            }
+        }
+    }
+    let trees = &source.trees;
+    let water_cells = &source.water_cells;
     let mut mesh = build_chunk_mesh(&rocks, chunk_x, chunk_y, settings, &rock_mask);
     mesh.append(build_tree_mesh(&trees, 0));
     let water_mesh = build_water_mesh(&water_cells);
-    let mut medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2);
+    let mut medium_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 2, Some(&removed_cells));
     medium_mesh.append(build_tree_mesh(&trees, 1));
     let medium_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 2);
-    let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4);
+    let mut far_mesh = build_lod_rock_mesh(&rocks, chunk_x, chunk_y, settings, 4, Some(&removed_cells));
     far_mesh.append(build_tree_mesh(&trees, 2));
     let far_water_mesh = build_lod_water_mesh(&water_cells, chunk_x, chunk_y, 4);
-    ChunkData { ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
+    ChunkData { source, ground_mesh, mesh, water_mesh, medium_mesh, medium_water_mesh, far_mesh, far_water_mesh }
 }
 
 // A geração roda em duas threads para aproveitar mais de um núcleo sem
@@ -1061,6 +1197,7 @@ fn sync_performance_fields(fields:&mut [String;DEV_FIELD_COUNT],p:PerformanceSet
 }
 
 fn update_loaded_chunks(
+    mined: &MinedCells,
     camera_center: Vec2,
     half_view_width: f32,
     half_view_height: f32,
@@ -1074,6 +1211,7 @@ fn update_loaded_chunks(
     settings: &GenerationSettings,
     water_settings: &[WaterSettings; 5],
     biome_formations: &[BiomeFormationSettings; 5],
+    ore_settings: &[OreSettings; 4],
     performance: &PerformanceSettings,
 ) {
     // Recebe resultados sem bloquear o loop principal. A criação de Mesh fica
@@ -1082,7 +1220,12 @@ fn update_loaded_chunks(
         let Ok(result) = completed_rx.try_recv() else { break };
         if result.epoch == generation_epoch {
             in_progress.remove(&(result.x, result.y));
-            chunks.insert((result.x, result.y), result.data.into_chunk());
+            let affected = (-1..=1).any(|dy| (-1..=1).any(|dx|
+                mined.contains_key(&(result.x + dx, result.y + dy))));
+            let data = if affected {
+                build_composed_chunk(result.x, result.y, settings, result.data.source, mined)
+            } else { result.data };
+            chunks.insert((result.x, result.y), data.into_chunk());
         }
     }
 
@@ -1135,6 +1278,7 @@ fn update_loaded_chunks(
             settings: *settings,
             water_settings: *water_settings,
             biome_formations: *biome_formations,
+            ore_settings: *ore_settings,
         };
         if generation_tx.send(task).is_ok() {
             in_progress.insert((x, y));
@@ -1158,6 +1302,118 @@ fn update_loaded_chunks(
     });
 }
 
+
+fn mine_cell(
+    cell: (i32, i32), chunks: &mut HashMap<(i32, i32), Chunk>,
+    mined: &mut MinedCells, settings: &GenerationSettings,
+) {
+    let key = cell_chunk(cell.0, cell.1);
+    if is_mined(mined, cell.0, cell.1) || !chunks.get(&key)
+        .is_some_and(|chunk| chunk.source.rocks.iter().any(|rock| rock_cell(rock) == cell)) {
+        return;
+    }
+    mined.entry(key).or_default().insert(cell);
+    let lx = cell.0.rem_euclid(CHUNK_CELLS);
+    let ly = cell.1.rem_euclid(CHUNK_CELLS);
+    let mut affected = vec![key];
+    if lx == 0 { affected.push((key.0 - 1, key.1)); }
+    if lx == CHUNK_CELLS - 1 { affected.push((key.0 + 1, key.1)); }
+    if ly == 0 { affected.push((key.0, key.1 - 1)); }
+    if ly == CHUNK_CELLS - 1 { affected.push((key.0, key.1 + 1)); }
+    for (x, y) in affected {
+        if let Some(old) = chunks.remove(&(x, y)) {
+            let last_visible = old.last_visible;
+            let mut updated = build_composed_chunk(x, y, settings, old.source, mined).into_chunk();
+            updated.last_visible = last_visible;
+            chunks.insert((x, y), updated);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mining_tests {
+    use super::*;
+
+    #[test]
+    fn old_ore_settings_preserve_radius_and_frequency() {
+        let settings=ore_settings_from_values(&[4.0,55.0,3.0,0.0,5.0,60.0,2.0,18.0]);
+        assert_eq!(settings[0].radius_min,4.0);
+        assert_eq!(settings[0].radius_max,4.0);
+        assert_eq!(settings[1].frequency,0.0);
+        assert!(!ore_values_valid(5.0,2.0,100.0));
+        assert!(ore_values_valid(0.0,0.0,100.0));
+    }
+
+    #[test]
+    fn ore_menu_saves_zero_frequency_in_every_tab() {
+        let mut fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
+        sync_ore_fields(&mut fields, &DEFAULT_ORES);
+        for i in 0..4 { fields[ORE_FIELD_BASE+i*ORE_FIELD_COUNT+2] = "0".to_owned(); }
+        let updated = parse_ore_fields(&fields).expect("zero is valid for every ore");
+        assert!(updated.iter().all(|ore| ore.frequency == 0.0));
+        fields[ORE_FIELD_BASE+11] = "100".to_owned();
+        let updated = parse_ore_fields(&fields).unwrap();
+        assert_eq!(updated[3].frequency, 1.0);
+        assert!(updated[..3].iter().all(|ore| ore.frequency == 0.0));
+    }
+
+    #[test]
+    fn mined_ground_uses_ore_color_or_dark_gray() {
+        use generation::composition::ores::Ore;
+        let rock = Color::new(0.4, 0.4, 0.42, 1.0);
+        let gray = mined_ground_color(rock, None);
+        assert!((gray.r - 0.352).abs() < 0.00001);
+        assert_eq!(gray.r, gray.g);
+        assert_eq!(gray.g, gray.b);
+        for setting in DEFAULT_ORES {
+            let [r, g, b] = setting.color;
+            assert!(same_color(mined_ground_color(rock, Some(setting.ore)),
+                Color::from_rgba(r, g, b, 255)));
+        }
+        let mut ores = vec![None; (CHUNK_CELLS * CHUNK_CELLS) as usize];
+        ores[(CHUNK_CELLS * CHUNK_CELLS - 1) as usize] = Some(Ore::Gold);
+        assert_eq!(ore_at_cell(&ores, -1, -1), Some(Ore::Gold));
+        assert_eq!(ore_at_cell(&ores, -2, -1), None);
+    }
+
+    #[test]
+    fn lod_does_not_cover_mined_cell() {
+        let settings = GenerationSettings::default();
+        for stride in [2, 4] {
+            let mut rocks = Vec::new();
+            for y in 0..stride {
+                for x in 0..stride {
+                    if (x, y) == (0, 0) { continue; }
+                    rocks.push(Rock {
+                        position: vec2((x as f32 + 0.5) * ROCK_GRID, (y as f32 + 0.5) * ROCK_GRID),
+                        color: GRAY,
+                    });
+                }
+            }
+            let removed = HashSet::from([(0, 0)]);
+            let mesh = build_lod_rock_mesh(&rocks, 0, 0, &settings, stride, Some(&removed));
+            let tops: Vec<_> = mesh.vertices.chunks_exact(4)
+                .filter(|quad| quad.iter().all(|v| v.position.y == settings.rock_height))
+                .collect();
+            assert_eq!(tops.len(), (stride * stride - 1) as usize);
+            for quad in tops {
+                assert!(quad.iter().all(|v| v.position.x >= ROCK_GRID) ||
+                        quad.iter().all(|v| v.position.z >= ROCK_GRID));
+            }
+        }
+    }
+
+    #[test]
+    fn mined_cells_are_chunk_local_including_negative_coordinates() {
+        let mut mined = MinedCells::new();
+        let key = cell_chunk(-1, -17);
+        assert_eq!(key, (-1, -2));
+        mined.entry(key).or_default().insert((-1, -17));
+        assert!(is_mined(&mined, -1, -17));
+        assert!(!is_mined(&mined, -2, -17));
+        assert!(!is_mined(&mined, 15, -17));
+    }
+}
 
 fn window_conf() -> Conf {
     Conf {
@@ -1304,23 +1560,80 @@ fn save_biome_formation_settings(formations:&[BiomeFormationSettings;5])->std::i
 }
 const BIOME_FIELD_COUNT:usize=FORMATION_FIELDS+2;
 const PERFORMANCE_FIELD_BASE:usize=139+5*BIOME_FIELD_COUNT;
-const DEV_FIELD_COUNT:usize=PERFORMANCE_FIELD_BASE+6;
+const ORE_FIELD_BASE:usize=PERFORMANCE_FIELD_BASE+6;
+const ORE_FIELD_COUNT:usize=3;
+const DEV_FIELD_COUNT:usize=ORE_FIELD_BASE+4*ORE_FIELD_COUNT;
+
+fn ore_values_valid(min: f32, max: f32, frequency: f32) -> bool {
+    min.is_finite() && max.is_finite() && min >= 0.0 && max >= min
+        && frequency.is_finite() && (0.0..=100.0).contains(&frequency)
+}
+
+fn parse_ore_fields(fields: &[String; DEV_FIELD_COUNT]) -> Option<[OreSettings; 4]> {
+    let mut settings = DEFAULT_ORES;
+    for (i, setting) in settings.iter_mut().enumerate() {
+        let base=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;
+        let min=fields[base].parse::<f32>().ok()?;
+        let max=fields[base+1].parse::<f32>().ok()?;
+        let frequency=fields[base+2].parse::<f32>().ok()?;
+        if !ore_values_valid(min,max,frequency) { return None; }
+        setting.radius_min=min;
+        setting.radius_max=max;
+        setting.frequency=frequency/100.0;
+    }
+    Some(settings)
+}
+
+fn ore_settings_from_values(values: &[f32]) -> [OreSettings; 4] {
+    let mut settings=DEFAULT_ORES;
+    for (i, setting) in settings.iter_mut().enumerate() {
+        let (min,max,frequency)=match values.len() {
+            8 => (values[i*2],values[i*2],values[i*2+1]),
+            12 => (values[i*3],values[i*3+1],values[i*3+2]),
+            _ => break,
+        };
+        if ore_values_valid(min,max,frequency) {
+            setting.radius_min=min;
+            setting.radius_max=max;
+            setting.frequency=frequency/100.0;
+        }
+    }
+    settings
+}
+
+fn load_ore_settings() -> [OreSettings; 4] {
+    read_settings_section("ores").map(|contents| ore_settings_from_values(&parse_settings_values(&contents))).unwrap_or(DEFAULT_ORES)
+}
+
+fn save_ore_settings(settings: &[OreSettings; 4]) -> std::io::Result<()> {
+    let contents=settings.iter().map(|v| format!("{}\n{}\n{}\n",v.radius_min,v.radius_max,v.frequency*100.0)).collect::<String>();
+    write_settings_section("ores",&contents)
+}
+
+fn sync_ore_fields(fields: &mut [String; DEV_FIELD_COUNT], settings: &[OreSettings; 4]) {
+    for (i,value) in settings.iter().enumerate() {
+        let base=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;
+        fields[base]=value.radius_min.to_string();
+        fields[base+1]=value.radius_max.to_string();
+        fields[base+2]=(value.frequency*100.0).to_string();
+    }
+}
 fn biome_field_base(i:usize)->usize {139+i*BIOME_FIELD_COUNT}
 
 // Preferências do Debug, independentes da visibilidade temporária do Tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DebugSettings {
-    indicators: [bool;9],
+    indicators: [bool;10],
     visualize_biomes: bool,
     visualize_natural_elements: bool,
 }
 impl Default for DebugSettings {
     fn default()->Self {
-        Self {indicators:[true;9],visualize_biomes:false,visualize_natural_elements:true}
+        Self {indicators:[true,true,true,true,true,true,true,true,true,false],visualize_biomes:false,visualize_natural_elements:true}
     }
 }
-const DEBUG_INDICATOR_KEYS:[&str;9]=[
-    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid"
+const DEBUG_INDICATOR_KEYS:[&str;10]=[
+    "fps","cpu","gpu","ram","camera_x","camera_y","loaded_chunks","zoom","grid","chunk_borders"
 ];
 impl DebugSettings {
     fn parse(contents:&str)->Self {
@@ -1355,7 +1668,7 @@ fn save_debug_settings(settings:DebugSettings)->std::io::Result<()> {
 
 enum MenuAction { None, Save, Reset }
 
-fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 9]) -> MenuAction {
+fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, page: &mut usize, biome_tab: &mut usize, water_tab: &mut usize, debug_tab: &mut usize, ore_tab: &mut usize, visualize_biomes: &mut bool, visualize_natural_elements: &mut bool, scroll: &mut f32, status: &mut String, debug_options: &mut [bool; 10]) -> MenuAction {
     let sw = screen_width();
     let sh = screen_height();
     let (mx, my) = mouse_position();
@@ -1365,7 +1678,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     let input_x = content_x + 350.0;
     let input_w = (sw - input_x - 48.0).max(120.0);
     let button_y = sh - 62.0;
-    let list_top = if *page == 4 || *page == 3 || *page == 2 { 174.0 } else { 112.0 };
+    let list_top = if *page == 4 || *page == 3 || *page == 2 || *page == 6 { 174.0 } else { 112.0 };
     let list_bottom = button_y - 36.0;
     let list_height = (list_bottom - list_top).max(80.0);
 
@@ -1374,7 +1687,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     draw_text("MENU DE DESENVOLVEDOR", 28.0, 42.0, 25.0, WHITE);
     draw_text("FERRAMENTAS", 28.0, 94.0, 17.0, GRAY);
 
-    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra"), (5, "Desempenho")].iter().enumerate() {
+    for (i, (page_id, label)) in [(1usize, "Camera"), (2, "Corpos d'água"), (3, "Debug"), (4, "Formação de pedra"), (5, "Desempenho"), (6, "Minérios")].iter().enumerate() {
         let rect = Rect::new(12.0, 112.0 + i as f32 * 58.0, sidebar_w - 24.0, 48.0);
         let active = *page == *page_id;
         let hover = rect.contains(vec2(mx, my));
@@ -1385,13 +1698,13 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         draw_text(label, 27.0, rect.y + 31.0, 20.0, WHITE);
         if clicked && rect.contains(vec2(mx, my)) {
             *page = *page_id;
-            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,_=>0};
+            *focused=match *page_id{1=>4,2=>water_field_base(*water_tab),4=>27,5=>PERFORMANCE_FIELD_BASE,6=>ORE_FIELD_BASE+*ore_tab*ORE_FIELD_COUNT,_=>0};
             *scroll = 0.0;
         }
     }
 
-    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 9 } else { 1 } } else if *page == 5 { 6 } else { 8 };
+    let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 || *page == 6 { 66.0 } else { 54.0 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 4 } else { 8 };
     // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
     let grouped = *page == 4 && *biome_tab != 0;
     let separator_height = if grouped { 28.0 } else { 0.0 };
@@ -1458,6 +1771,44 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
             if clicked && hover {*focused=index;}
         }
         unsafe {get_internal_gl().quad_gl.scissor(None);}
+    } else if *page == 6 {
+        draw_text("Minérios",content_x,58.0,30.0,WHITE);
+        draw_text("Edite cada minério; Salvar aplica todas as abas.",content_x,88.0,17.0,LIGHTGRAY);
+        let tabs = ["Ferro","Cobre","Carvão","Ouro"];
+        let gap=7.0;
+        let tab_width=((sw-content_x-42.0)-gap*3.0)/4.0;
+        for (i,label) in tabs.iter().enumerate() {
+            let rect=Rect::new(content_x+i as f32*(tab_width+gap),112.0,tab_width,42.0);
+            let hover=rect.contains(vec2(mx,my));
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *ore_tab==i {Color::from_rgba(66,83,105,255)} else if hover {Color::from_rgba(55,61,72,255)} else {Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.0,if *ore_tab==i {SKYBLUE}else{GRAY});
+            let tw=measure_text(label,None,19,1.0).width;
+            draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,19.0,WHITE);
+            if clicked && hover {*ore_tab=i; *scroll=0.0; *focused=ORE_FIELD_BASE+i*ORE_FIELD_COUNT;}
+        }
+        // A amostra usa a mesma cor do chão revelado pela mineração.
+        let [r, g, b] = DEFAULT_ORES[*ore_tab].color;
+        let swatch_y = list_top + 3.0 * row_height - *scroll;
+        if swatch_y >= list_top && swatch_y + row_height <= list_bottom {
+            draw_text("Cor do minério", content_x, swatch_y + 24.0, 21.0, WHITE);
+            draw_rectangle(input_x, swatch_y + 5.0, 40.0, 40.0, Color::from_rgba(r, g, b, 255));
+            draw_rectangle_lines(input_x, swatch_y + 5.0, 40.0, 40.0, 1.5, GRAY);
+        }
+        let labels=["Raio mínimo","Raio máximo","Frequência (%)"];
+        let descriptions=["Menor raio sorteado, em células.","Maior raio sorteado; 0 desativa o minério.","Chance por região de 16x16 células; 0 desativa."];
+        for i in 0..ORE_FIELD_COUNT {
+            let index=ORE_FIELD_BASE+*ore_tab*ORE_FIELD_COUNT+i;
+            let y=list_top+i as f32*row_height-*scroll;
+            if y < list_top || y+row_height>list_bottom {continue;}
+            let rect=Rect::new(input_x,y+5.0,input_w,38.0);
+            let hover=rect.contains(vec2(mx,my));
+            draw_text(labels[i],content_x,y+19.0,21.0,WHITE);
+            draw_text(descriptions[i],content_x,y+43.0,14.0,GRAY);
+            draw_rectangle(rect.x,rect.y,rect.w,rect.h,if *focused==index {Color::from_rgba(55,76,101,255)} else if hover {Color::from_rgba(55,61,72,255)} else {Color::from_rgba(39,44,54,255)});
+            draw_rectangle_lines(rect.x,rect.y,rect.w,rect.h,1.5,if *focused==index {SKYBLUE}else{GRAY});
+            draw_text(&fields[index],rect.x+10.0,rect.y+27.0,22.0,WHITE);
+            if clicked && hover {*focused=index;}
+        }
     } else if *page == 2 {
         draw_text("Corpos d'água",content_x,58.0,30.0,WHITE);
         draw_text("Configure rios e lagos de forma independente em cada bioma.",content_x,88.0,17.0,LIGHTGRAY);
@@ -1609,13 +1960,14 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
         if *debug_tab == 0 {
             draw_text("Escolha individualmente quais dados aparecem ao pressionar Tab.", content_x, 166.0, 16.0, LIGHTGRAY);
             let labels = ["FPS", "Uso da CPU", "Uso da GPU 3D", "Uso da RAM",
-                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual", "Grid"];
+                "Posicao da camera X", "Posicao da camera Y", "Chunks carregados", "Zoom atual", "Grid", "Visualização de chunk"];
             let descriptions = ["Quadros por segundo.", "Percentual de uso do processador.",
                 "Percentual de uso 3D da placa de video.", "Percentual e memoria utilizada/total.",
                 "Coordenada horizontal da camera.", "Coordenada vertical da camera.",
                 "Quantidade de chunks mantidos na memoria.", "Nivel atual de zoom da camera.",
-                "Exibe a grade do mundo alinhada às células de geração; acompanha o zoom da câmera."];
-            for i in 0..9 {
+                "Exibe a grade do mundo alinhada às células de geração; acompanha o zoom da câmera.",
+                "Mostra linhas pretas nas bordas dos chunks."];
+            for i in 0..labels.len() {
                 let y = list_top + i as f32 * row_height - *scroll;
                 if y < list_top || y + row_height > list_bottom { continue; }
                 draw_text(labels[i], content_x, y + 19.0, 21.0, WHITE);
@@ -1766,6 +2118,7 @@ async fn main() {
     }
     let mut camera_center = Vec2::ZERO;
     let mut chunks: HashMap<(i32, i32), Chunk> = HashMap::new();
+    let mut mined_cells = MinedCells::new();
     let mut pending_chunks: VecDeque<(i32, i32)> = VecDeque::new();
     let mut queued_chunks: HashSet<(i32, i32)> = HashSet::new();
     let mut in_progress_chunks: HashSet<(i32, i32)> = HashSet::new();
@@ -1809,6 +2162,7 @@ async fn main() {
                         &task.settings,
                         &task.water_settings,
                         &task.biome_formations,
+                        &task.ore_settings,
                         &mut base_cell_cache,
                     );
                     if task.epoch != worker_epoch.load(Ordering::Relaxed) {
@@ -1829,6 +2183,7 @@ async fn main() {
     drop(completed_tx);
     let mut settings=load_generation_settings();
     let mut biome_formations = load_biome_formation_settings(&settings);
+    let mut ore_settings = load_ore_settings();
     let mut camera_settings=load_camera_settings();
     let initial_water_settings=load_water_settings();
     let mut water_settings=std::array::from_fn(|i| load_water_settings_from_section(water_settings_section(i), initial_water_settings));
@@ -1847,7 +2202,7 @@ async fn main() {
     let initial_distance = CAMERA_HEIGHT;
     let initial_half_height = initial_distance * (48.0_f32.to_radians() * 0.5).tan();
     let initial_half_width = initial_half_height * (screen_width() / screen_height());
-    update_loaded_chunks(camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+    update_loaded_chunks(&mined_cells, camera_center, initial_half_width, initial_half_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &ore_settings, &performance);
     let mut zoom = 1.0_f32.clamp(camera_settings.min_zoom, camera_settings.max_zoom);
     let mut target_zoom = zoom;
     let mut paused = false;
@@ -1862,6 +2217,7 @@ async fn main() {
     let mut memory_total_mb = 0.0_f64;
     let mut draft_fields: [String; DEV_FIELD_COUNT] = std::array::from_fn(|_| String::new());
     sync_performance_fields(&mut draft_fields,performance);
+    sync_ore_fields(&mut draft_fields,&ore_settings);
     draft_fields[0] = settings.broad.to_string();
     draft_fields[1] = settings.detail.to_string();
     draft_fields[2] = settings.island_threshold.to_string();
@@ -1897,6 +2253,7 @@ async fn main() {
     let mut selected_page = 4usize;
     let mut menu_scroll = 0.0f32;
     let mut biome_tab = 0usize;
+    let mut ore_tab = 0usize;
     let mut water_tab = 0usize;
     let mut debug_tab = 0usize;
     let mut visualize_biomes = saved_debug.visualize_biomes;
@@ -1920,7 +2277,7 @@ async fn main() {
         let camera_distance = CAMERA_HEIGHT / zoom;
         let half_view_height = camera_distance * (48.0_f32.to_radians() * 0.5).tan();
         let half_view_width = half_view_height * (screen_width() / screen_height());
-        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+        update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &ore_settings, &performance);
         if !paused {
             let mut direction = Vec2::ZERO;
             if is_key_down(KeyCode::W) { direction.y -= 1.0; }
@@ -1941,6 +2298,20 @@ async fn main() {
             z_far: camera_distance + 1000.0,
             ..Default::default()
         };
+
+        if !paused && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
+            && is_mouse_button_pressed(MouseButton::Left) {
+            let (mx, my) = mouse_position();
+            let scale = (camera_distance - settings.rock_height)
+                * (48.0_f32.to_radians() * 0.5).tan() * 2.0 / screen_height();
+            if scale > 0.0 {
+                let point = camera_center + vec2(mx - screen_width() * 0.5,
+                    my - screen_height() * 0.5) * scale;
+                let cell = ((point.x / ROCK_GRID).floor() as i32,
+                    (point.y / ROCK_GRID).floor() as i32);
+                mine_cell(cell, &mut chunks, &mut mined_cells, &settings);
+            }
+        }
 
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
@@ -1998,6 +2369,22 @@ async fn main() {
         // Grade 15x15 projetada do plano do chão para a tela, sem teste de
         // profundidade. A projeção usa a mesma câmera vertical e o mesmo
         // FOV do mundo: mantém a escala real e não depende da altura das pedras.
+        // Uma linha por fronteira visível, sem reconstruir malhas ou duplicar arestas.
+        if show_performance && debug_options[9] {
+            let pixels_per_unit = screen_height() / (2.0 * half_view_height);
+            let first_x = (view_left / CHUNK_SIZE).ceil() as i32;
+            let last_x = (view_right / CHUNK_SIZE).floor() as i32;
+            let first_y = (view_top / CHUNK_SIZE).ceil() as i32;
+            let last_y = (view_bottom / CHUNK_SIZE).floor() as i32;
+            for cx in first_x..=last_x {
+                let x = screen_width() * 0.5 + (cx as f32 * CHUNK_SIZE - camera_center.x) * pixels_per_unit;
+                draw_line(x, 0.0, x, screen_height(), 1.0, BLACK);
+            }
+            for cy in first_y..=last_y {
+                let y = screen_height() * 0.5 + (cy as f32 * CHUNK_SIZE - camera_center.y) * pixels_per_unit;
+                draw_line(0.0, y, screen_width(), y, 1.0, BLACK);
+            }
+        }
         if show_performance && debug_options[8] {
             let line_color = Color::from_rgba(0, 0, 0, 220);
             let center_cell_x = (camera_center.x / ROCK_GRID).floor() * ROCK_GRID;
@@ -2047,7 +2434,7 @@ async fn main() {
             );
         }
         if paused {
-            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
+            let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut ore_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
             let current_debug=DebugSettings{indicators:debug_options,visualize_biomes,visualize_natural_elements};
             if current_debug!=saved_debug {
                 match save_debug_settings(current_debug) {
@@ -2066,8 +2453,22 @@ async fn main() {
             }
             match action {
                 MenuAction::Save => {
-                    if selected_page == 5 {
-                        let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..].iter().map(String::as_str).collect();
+                    if selected_page == 6 {
+                        if let Some(updated)=parse_ore_fields(&draft_fields) {
+                            match save_ore_settings(&updated) {
+                                Ok(())=>{
+                                    ore_settings=updated;
+                                    sync_ore_fields(&mut draft_fields,&ore_settings);
+                                    generation_epoch=generation_epoch.wrapping_add(1);
+                                    generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                    in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                    menu_status="Todos os minérios salvos; mundo regenerado.".to_owned();
+                                }
+                                Err(e)=>menu_status=format!("Não foi possível salvar: {e}"),
+                            }
+                        } else {menu_status="Confira todas as abas: 0 <= raio mínimo <= máximo; frequência de 0 a 100.".to_owned();}
+                    } else if selected_page == 5 {
+                        let values:Vec<_>=draft_fields[PERFORMANCE_FIELD_BASE..ORE_FIELD_BASE].iter().map(String::as_str).collect();
                         if let Some(updated)=PerformanceSettings::parse(&values) {
                             match save_performance_settings(updated) {
                                 Ok(())=>{
@@ -2101,7 +2502,7 @@ async fn main() {
                                         generation_epoch=generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                                         in_progress_chunks.clear();chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                                        update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
+                                        update_loaded_chunks(&mined_cells, camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations, &ore_settings, &performance);
                                         menu_status="Configuracoes dos corpos d'agua salvas; mundo regenerado.".to_owned();
                                     },
                                     Err(e)=>menu_status=format!("Nao foi possivel salvar: {}",e),
@@ -2147,7 +2548,7 @@ async fn main() {
                                         generation_epoch = generation_epoch.wrapping_add(1);
                                         generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                         in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                        update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+                                        update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &ore_settings, &performance);
                                         menu_status = "Configuracoes dos biomas salvas; mundo regenerado.".to_owned();
                                     }
                                     Err(error) => menu_status = format!("Nao foi possivel salvar: {}", error),
@@ -2180,7 +2581,24 @@ async fn main() {
                     }
                 }
                 MenuAction::Reset => {
-                    if selected_page == 5 {
+                    if selected_page == 6 {
+                        let mut updated=ore_settings;
+                        updated[ore_tab]=DEFAULT_ORES[ore_tab];
+                        match save_ore_settings(&updated) {
+                            Ok(())=>{
+                                ore_settings=updated;
+                                let base=ORE_FIELD_BASE+ore_tab*ORE_FIELD_COUNT;
+                                draft_fields[base]=updated[ore_tab].radius_min.to_string();
+                                draft_fields[base+1]=updated[ore_tab].radius_max.to_string();
+                                draft_fields[base+2]=(updated[ore_tab].frequency*100.0).to_string();
+                                generation_epoch=generation_epoch.wrapping_add(1);
+                                generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
+                                in_progress_chunks.clear(); chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
+                                menu_status="Padrões do minério restaurados.".to_owned();
+                            }
+                            Err(e)=>menu_status=format!("Não foi possível restaurar: {e}"),
+                        }
+                    } else if selected_page == 5 {
                         let defaults=PerformanceSettings::default();
                         match save_performance_settings(defaults) {
                             Ok(())=>{
@@ -2223,7 +2641,7 @@ async fn main() {
                                 generation_epoch_shared.store(generation_epoch, Ordering::Relaxed);
                                 in_progress_chunks.clear();
                                 chunks.clear(); pending_chunks.clear(); queued_chunks.clear();
-                                update_loaded_chunks(camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &performance);
+                                update_loaded_chunks(&mined_cells, camera_center, half_view_width, half_view_height, &mut chunks, &mut pending_chunks, &mut queued_chunks, &mut in_progress_chunks, &generation_tx, &completed_rx, generation_epoch, &settings, &water_settings, &biome_formations, &ore_settings, &performance);
                                 menu_status = "Valores padrao dos biomas restaurados.".to_owned();
                             }
                             Err(error) => menu_status = format!("Nao foi possivel restaurar: {}", error),
@@ -2243,7 +2661,7 @@ async fn main() {
                             generation_epoch_shared.store(generation_epoch,Ordering::Relaxed);
                             in_progress_chunks.clear();
                             chunks.clear();pending_chunks.clear();queued_chunks.clear();
-                            update_loaded_chunks(camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations,&performance);
+                            update_loaded_chunks(&mined_cells, camera_center,half_view_width,half_view_height,&mut chunks,&mut pending_chunks,&mut queued_chunks,&mut in_progress_chunks,&generation_tx,&completed_rx,generation_epoch,&settings,&water_settings,&biome_formations, &ore_settings, &performance);
                             menu_status="Valores padrao da aba de corpos d'agua restaurados.".to_owned();
                         },Err(e)=>menu_status=format!("Nao foi possivel restaurar: {}",e)}
                     } else {
@@ -2291,7 +2709,7 @@ mod debug_settings_tests {
     use super::*;
     #[test]
     fn all_toggles_round_trip() {
-        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false],visualize_biomes:true,visualize_natural_elements:false};
+        let value=DebugSettings{indicators:[false,true,false,true,false,true,false,true,false,true],visualize_biomes:true,visualize_natural_elements:false};
         assert_eq!(DebugSettings::parse(&value.serialize()),value);
     }
     #[test]
