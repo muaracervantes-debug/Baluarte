@@ -1683,7 +1683,7 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     }
 
     let row_height = if *page == 1 { 105.0 } else if *page == 2 { 70.0 } else if *page == 4 || *page == 5 || *page == 6 { 66.0 } else { 54.0 };
-    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 2 } else { 8 };
+    let row_count = if *page == 1 { 4 } else if *page == 2 { 9 } else if *page == 4 { if *biome_tab == 0 { 2 } else { BIOME_FIELD_COUNT } } else if *page == 3 { if *debug_tab == 0 { 10 } else { 1 } } else if *page == 5 { 6 } else if *page == 6 { 3 } else { 8 };
     // Rolagem em pequenos passos; inclui o espaço dos separadores no comprimento da lista.
     let grouped = *page == 4 && *biome_tab != 0;
     let separator_height = if grouped { 28.0 } else { 0.0 };
@@ -1764,6 +1764,14 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
             let tw=measure_text(label,None,19,1.0).width;
             draw_text(label,rect.x+(rect.w-tw)*0.5,rect.y+27.0,19.0,WHITE);
             if clicked && hover {*ore_tab=i; *scroll=0.0; *focused=ORE_FIELD_BASE+i*2;}
+        }
+        // A amostra usa a mesma cor do chão revelado pela mineração.
+        let [r, g, b] = DEFAULT_ORES[*ore_tab].color;
+        let swatch_y = list_top + 2.0 * row_height - *scroll;
+        if swatch_y >= list_top && swatch_y + row_height <= list_bottom {
+            draw_text("Cor do minério", content_x, swatch_y + 24.0, 21.0, WHITE);
+            draw_rectangle(input_x, swatch_y + 5.0, 40.0, 40.0, Color::from_rgba(r, g, b, 255));
+            draw_rectangle_lines(input_x, swatch_y + 5.0, 40.0, 40.0, 1.5, GRAY);
         }
         let labels=["Raio base","Frequência (%)"];
         let descriptions=["Raio em células; 0 desativa o minério.","Chance por região de 16x16 células; 0 desativa."];
