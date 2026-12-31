@@ -125,16 +125,17 @@ pub(crate) mod ores {
     pub(crate) struct OreSettings {
         pub(crate) ore: Ore,
         pub(crate) color: [u8; 3],
-        pub(crate) radius: f32,
+        pub(crate) radius_min: f32,
+        pub(crate) radius_max: f32,
         pub(crate) frequency: f32,
         salt: u32,
     }
 
     pub(crate) const SETTINGS: [OreSettings; 4] = [
-        OreSettings { ore: Ore::Iron, color: [148, 98, 77], radius: 4.0, frequency: 0.55, salt: 11 },
-        OreSettings { ore: Ore::Copper, color: [184, 119, 65], radius: 3.0, frequency: 0.45, salt: 23 },
-        OreSettings { ore: Ore::Coal, color: [48, 48, 52], radius: 5.0, frequency: 0.60, salt: 37 },
-        OreSettings { ore: Ore::Gold, color: [210, 175, 55], radius: 2.0, frequency: 0.18, salt: 53 },
+        OreSettings { ore: Ore::Iron, color: [148, 98, 77], radius_min: 3, radius_max: 5, frequency: 0.55, salt: 11 },
+        OreSettings { ore: Ore::Copper, color: [184, 119, 65], radius_min: 2.25, radius_max: 3.75, frequency: 0.45, salt: 23 },
+        OreSettings { ore: Ore::Coal, color: [48, 48, 52], radius_min: 3.75, radius_max: 6.25, frequency: 0.60, salt: 37 },
+        OreSettings { ore: Ore::Gold, color: [210, 175, 55], radius_min: 1.5, radius_max: 2.5, frequency: 0.18, salt: 53 },
     ];
 
     struct Deposit {
@@ -153,21 +154,27 @@ pub(crate) mod ores {
             ^ ORE_SEED ^ salt.wrapping_mul(0x27D4_EB2D)
     }
 
+    fn radius_for_seed(setting: &OreSettings, seed: u32) -> f32 {
+        setting.radius_min + (setting.radius_max - setting.radius_min) * random01(seed.wrapping_add(3))
+    }
+
     fn deposits_for_bounds(min_x: i32, min_y: i32, max_x: i32, max_y: i32,
         settings: &[OreSettings]) -> Vec<Deposit> {
         let mut deposits = Vec::new();
         for setting in settings {
-            if setting.frequency <= 0.0 || setting.radius <= 0.0 { continue; }
-            let padding = (setting.radius * 1.65).ceil() as i32 + 1;
-            for ry in (min_y - padding).div_euclid(REGION)..=(max_y + padding).div_euclid(REGION) {
-                for rx in (min_x - padding).div_euclid(REGION)..=(max_x + padding).div_euclid(REGION) {
+            if setting.frequency <= 0.0 || setting.radius_max <= 0.0 { continue; }
+            let padding = (setting.radius_max.ceil() as i32).saturating_add(1);
+            for ry in min_y.saturating_sub(padding).div_euclid(REGION)..=max_y.saturating_add(padding).div_euclid(REGION) {
+                for rx in min_x.saturating_sub(padding).div_euclid(REGION)..=max_x.saturating_add(padding).div_euclid(REGION) {
                     let s = seed(rx, ry, setting.salt);
                     if !super::super::probability_accepts(setting.frequency, random01(s)) { continue; }
+                    let radius = radius_for_seed(setting, s);
+                    if radius <= 0.0 { continue; }
                     deposits.push(Deposit {
                         x: rx as f32 * REGION as f32 + random01(s.wrapping_add(1)) * REGION as f32,
                         y: ry as f32 * REGION as f32 + random01(s.wrapping_add(2)) * REGION as f32,
-                        rx: setting.radius * (0.85 + random01(s.wrapping_add(3)) * 0.4),
-                        ry: setting.radius * (0.65 + random01(s.wrapping_add(4)) * 0.5),
+                        rx: radius,
+                        ry: radius * (0.75 + random01(s.wrapping_add(4)) * 0.25),
                         angle: random01(s.wrapping_add(5)) * std::f32::consts::TAU,
                         seed: s,
                         ore: setting.ore,
@@ -183,14 +190,14 @@ pub(crate) mod ores {
         for d in deposits {
             let dx = gx as f32 + 0.5 - d.x;
             let dy = gy as f32 + 0.5 - d.y;
-            if dx.abs() > d.rx.max(d.ry) * 1.2 || dy.abs() > d.rx.max(d.ry) * 1.2 { continue; }
+            if dx.abs() > d.rx.max(d.ry) || dy.abs() > d.rx.max(d.ry) { continue; }
             let (sin, cos) = d.angle.sin_cos();
             let u = (dx * cos + dy * sin) / d.rx;
             let v = (-dx * sin + dy * cos) / d.ry;
             let theta = v.atan2(u);
             let phase = random01(d.seed.wrapping_add(6)) * std::f32::consts::TAU;
-            let boundary = 1.0 + 0.13 * (theta * 3.0 + phase).sin()
-                + 0.07 * (theta * 5.0 - phase).cos();
+            let boundary = (1.0 + 0.13 * (theta * 3.0 + phase).sin()
+                + 0.07 * (theta * 5.0 - phase).cos()) / 1.2;
             let score = (u*u + v*v) / (boundary * boundary);
             if score <= 1.0 && best.map_or(true, |(old, key, _)| score < old || (score == old && d.seed < key)) {
                 best = Some((score, d.seed, d.ore));
@@ -256,6 +263,25 @@ pub(crate) mod ores {
                 found |= a.iter().any(Option::is_some);
             }
             assert!(found);
+        }
+
+        #[test]
+        fn deposit_radius_is_deterministic_and_within_range() {
+            let mut setting = SETTINGS[0];
+            setting.radius_min = 2.0;
+            setting.radius_max = 8.0;
+            let mut varied = false;
+            let first = radius_for_seed(&setting, 0);
+            for seed in 0..1000 {
+                let radius = radius_for_seed(&setting, seed);
+                assert!((2.0..=8.0).contains(&radius));
+                assert_eq!(radius, radius_for_seed(&setting, seed));
+                varied |= radius != first;
+            }
+            assert!(varied);
+            setting.radius_min = 4.0;
+            setting.radius_max = 4.0;
+            assert_eq!(radius_for_seed(&setting, 5), 4.0);
         }
 
         #[test]
