@@ -2369,11 +2369,10 @@ async fn main() {
     loop {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) {
-            if construction_open { construction_open = false; }
+            if construction_open { construction_open = false; selected_construction = None; }
             else if selected_construction.is_some() { selected_construction = None; }
             else { paused = !paused; }
         } else if !paused && is_key_pressed(KeyCode::E) {
-            selected_construction = None;
             construction_open = !construction_open;
         }
         if is_mouse_button_pressed(MouseButton::Right) { selected_construction = None; }
@@ -2443,7 +2442,6 @@ async fn main() {
                         }
                     }
                     construction_anchors.entry(cell_chunk(cell.0,cell.1)).or_default().insert(cell,id);
-                    selected_construction = None;
                 } else {
                     construction_preview = Some((id,cell,valid));
                 }
