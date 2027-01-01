@@ -2051,8 +2051,48 @@ fn draw_dev_menu(fields: &mut [String; DEV_FIELD_COUNT], focused: &mut usize, pa
     MenuAction::None
 }
 
-// Menu independente do desenvolvedor; a lista pode receber construções futuramente.
-fn draw_construction_menu(scroll: &mut f32) {
+const CONSTRUCTION_HEIGHT: f32 = ROCK_GRID;
+struct ConstructionDefinition {
+    name: &'static str,
+    width: i32,
+    depth: i32,
+    color: [u8; 3],
+}
+const CONSTRUCTIONS: &[ConstructionDefinition] = &[
+    ConstructionDefinition { name: "Muro", width: 1, depth: 1, color: [120, 72, 40] },
+];
+type ConstructionCells = HashMap<(i32, i32), HashMap<(i32, i32), usize>>;
+fn construction_color(id: usize) -> Color {
+    let [r,g,b] = CONSTRUCTIONS[id].color;
+    Color::from_rgba(r,g,b,255)
+}
+fn construction_valid(id: usize, cell: (i32,i32), placed: &ConstructionCells,
+    chunks: &HashMap<(i32,i32), Chunk>, mined: &MinedCells) -> bool {
+    let def = &CONSTRUCTIONS[id];
+    for y in cell.1..cell.1+def.depth {
+        for x in cell.0..cell.0+def.width {
+            let key = cell_chunk(x,y);
+            let Some(chunk) = chunks.get(&key) else { return false; };
+            if placed.get(&key).is_some_and(|cells| cells.contains_key(&(x,y)))
+                || chunk.source.water_cells.contains(&(x,y))
+                || (!is_mined(mined,x,y) && chunk.source.rocks.iter().any(|r| rock_cell(r)==(x,y)))
+                || chunk.source.trees.iter().any(|&(tx,tz,_)|
+                    ((tx/ROCK_GRID).floor() as i32,(tz/ROCK_GRID).floor() as i32)==(x,y)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+fn draw_construction(id: usize, cell: (i32,i32), color: Color) {
+    let def = &CONSTRUCTIONS[id];
+    let w = def.width as f32 * ROCK_GRID;
+    let d = def.depth as f32 * ROCK_GRID;
+    draw_cube(vec3(cell.0 as f32 * ROCK_GRID+w*0.5,CONSTRUCTION_HEIGHT*0.5,
+        cell.1 as f32 * ROCK_GRID+d*0.5),vec3(w,CONSTRUCTION_HEIGHT,d),None,color);
+}
+fn draw_construction_menu(scroll: &mut f32) -> Option<usize> {
+    let mut selected = None;
     let sw = screen_width();
     let sh = screen_height();
     let sidebar_w = (sw * 0.24).clamp(210.0, 300.0).min(sw * 0.45);
@@ -2060,8 +2100,7 @@ fn draw_construction_menu(scroll: &mut f32) {
     let top = 112.0;
     let bottom = (sh - 24.0).max(top);
     let viewport = bottom - top;
-    // A categoria inicial permanece vazia até a definição das construções.
-    let entries = ["Nenhuma construção disponível."];
+    let entries = CONSTRUCTIONS;
     let content_height = entries.len() as f32 * 54.0;
     let max_scroll = (content_height - viewport).max(0.0);
     let (mx, my) = mouse_position();
@@ -2099,11 +2138,18 @@ fn draw_construction_menu(scroll: &mut f32) {
         for (i, entry) in entries.iter().enumerate() {
             let y = top + i as f32 * 54.0 - *scroll;
             if y + 54.0 > top && y < bottom {
-                draw_text(entry, content_x, y + 26.0, 20.0, LIGHTGRAY);
+                let rect = Rect::new(content_x,y,(sw-content_x-30.0).max(0.0),48.0);
+                let hover = my >= top && my < bottom && rect.contains(vec2(mx,my));
+                draw_rectangle(rect.x,rect.y,rect.w,rect.h,if hover { Color::from_rgba(66,83,105,255) } else { Color::from_rgba(38,45,56,255) });
+                draw_rectangle(content_x+8.0,y+9.0,30.0,30.0,construction_color(i));
+                draw_text(entry.name,content_x+48.0,y+30.0,20.0,WHITE);
+                draw_text(&format!("{}x{}",entry.width,entry.depth),content_x+150.0,y+30.0,18.0,LIGHTGRAY);
+                if hover && is_mouse_button_pressed(MouseButton::Left) { selected=Some(i); }
             }
         }
         unsafe { get_internal_gl().quad_gl.scissor(None); }
     }
+    selected
 }
 
 fn draw_performance_overlay(
@@ -2263,6 +2309,9 @@ async fn main() {
     let mut paused = false;
     let mut construction_open = false;
     let mut construction_scroll = 0.0_f32;
+    let mut selected_construction: Option<usize> = None;
+    let mut placed_constructions = ConstructionCells::new();
+    let mut construction_anchors = ConstructionCells::new();
     let mut show_performance = false;
     let mut debug_options = saved_debug.indicators;
     let mut system_info = sysinfo::System::new();
@@ -2321,10 +2370,13 @@ async fn main() {
         let delta = get_frame_time().min(0.05);
         if is_key_pressed(KeyCode::Escape) {
             if construction_open { construction_open = false; }
+            else if selected_construction.is_some() { selected_construction = None; }
             else { paused = !paused; }
         } else if !paused && is_key_pressed(KeyCode::E) {
+            selected_construction = None;
             construction_open = !construction_open;
         }
+        if is_mouse_button_pressed(MouseButton::Right) { selected_construction = None; }
         if is_key_pressed(KeyCode::Tab) { show_performance = !show_performance; }
 
         let (_, wheel_y) = mouse_wheel();
@@ -2361,7 +2413,7 @@ async fn main() {
             ..Default::default()
         };
 
-        if !paused && !construction_open && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
+        if !paused && !construction_open && selected_construction.is_none() && VISUALIZE_NATURAL_ELEMENTS.load(Ordering::Relaxed)
             && is_mouse_button_pressed(MouseButton::Left) {
             let (mx, my) = mouse_position();
             let scale = (camera_distance - settings.rock_height)
@@ -2375,6 +2427,28 @@ async fn main() {
             }
         }
 
+        let mut construction_preview = None;
+        if !paused && !construction_open {
+            if let Some(id) = selected_construction {
+                let (mx,my) = mouse_position();
+                let scale = 2.0 * half_view_height / screen_height();
+                let p = camera_center + vec2(mx-screen_width()*0.5,my-screen_height()*0.5)*scale;
+                let cell = ((p.x/ROCK_GRID).floor() as i32,(p.y/ROCK_GRID).floor() as i32);
+                let valid = construction_valid(id,cell,&placed_constructions,&chunks,&mined_cells);
+                if valid && is_mouse_button_pressed(MouseButton::Left) {
+                    let def = &CONSTRUCTIONS[id];
+                    for y in cell.1..cell.1+def.depth {
+                        for x in cell.0..cell.0+def.width {
+                            placed_constructions.entry(cell_chunk(x,y)).or_default().insert((x,y),id);
+                        }
+                    }
+                    construction_anchors.entry(cell_chunk(cell.0,cell.1)).or_default().insert(cell,id);
+                    selected_construction = None;
+                } else {
+                    construction_preview = Some((id,cell,valid));
+                }
+            }
+        }
         set_camera(&camera);
         clear_background(Color::from_rgba(65, 125, 65, 255));
         // Culling pelo retângulo visível da câmera, não por distância ao jogador.
@@ -2427,6 +2501,18 @@ async fn main() {
             }
         }
 
+        for cy in min_chunk_y..=max_chunk_y {
+            for cx in min_chunk_x..=max_chunk_x {
+                if let Some(cells) = construction_anchors.get(&(cx,cy)) {
+                    for (&cell,&id) in cells {
+                        draw_construction(id,cell,construction_color(id));
+                    }
+                }
+            }
+        }
+        if let Some((id,cell,valid)) = construction_preview {
+            draw_construction(id,cell,if valid { Color::from_rgba(50,180,80,140) } else { Color::from_rgba(180,50,50,140) });
+        }
         set_default_camera();
         // Grade 15x15 projetada do plano do chão para a tela, sem teste de
         // profundidade. A projeção usa a mesma câmera vertical e o mesmo
@@ -2496,7 +2582,10 @@ async fn main() {
             );
         }
         if construction_open {
-            draw_construction_menu(&mut construction_scroll);
+            if let Some(id) = draw_construction_menu(&mut construction_scroll) {
+                selected_construction = Some(id);
+                construction_open = false;
+            }
         }
         if paused {
             let action = draw_dev_menu(&mut draft_fields, &mut focused_field, &mut selected_page, &mut biome_tab, &mut water_tab, &mut debug_tab, &mut ore_tab, &mut visualize_biomes, &mut visualize_natural_elements, &mut menu_scroll, &mut menu_status, &mut debug_options);
